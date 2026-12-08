@@ -1,0 +1,18 @@
+[package]
+name = "repoatlas-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless zero-AI static architecture analysis kernel for RepoAtlas"
+
+[dependencies]
+ignore.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tree-sitter.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-typescript.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

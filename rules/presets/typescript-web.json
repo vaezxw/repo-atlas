@@ -1,0 +1,80 @@
+{
+  "schemaVersion": "1.0",
+  "id": "typescript-web-core",
+  "name": "TypeScript / JavaScript Web Ecosystem",
+  "language": "typescript",
+  "frameworks": [
+    {
+      "id": "react",
+      "displayName": "React",
+      "category": "ui",
+      "defaultLayer": "presentation",
+      "detect": {
+        "manifestFiles": ["package.json"],
+        "dependencies": ["react", "react-dom"],
+        "importPrefixes": ["react"]
+      },
+      "entryPointPatterns": [
+        {
+          "kind": "frontendPage",
+          "matchType": "filePath",
+          "patterns": ["src/pages/**/*.tsx", "src/app/**/page.tsx", "src/views/**/*.tsx"]
+        }
+      ]
+    },
+    {
+      "id": "nestjs",
+      "displayName": "NestJS",
+      "category": "web-backend",
+      "defaultLayer": "interface",
+      "detect": {
+        "manifestFiles": ["package.json"],
+        "dependencies": ["@nestjs/core", "@nestjs/common"],
+        "importPrefixes": ["@nestjs/"]
+      },
+      "entryPointPatterns": [
+        {
+          "kind": "httpApi",
+          "matchType": "decorator",
+          "patterns": ["@Controller", "@Get", "@Post", "@Put", "@Delete", "@Patch"]
+        }
+      ]
+    },
+    {
+      "id": "express",
+      "displayName": "Express",
+      "category": "web-backend",
+      "defaultLayer": "interface",
+      "detect": {
+        "manifestFiles": ["package.json"],
+        "dependencies": ["express"],
+        "importPrefixes": ["express"]
+      },
+      "entryPointPatterns": [
+        {
+          "kind": "httpApi",
+          "matchType": "callExpression",
+          "patterns": ["app.get", "app.post", "app.put", "app.delete", "router.get", "router.post"]
+        }
+      ]
+    },
+    {
+      "id": "prisma",
+      "displayName": "Prisma ORM",
+      "category": "orm",
+      "defaultLayer": "infrastructure",
+      "detect": {
+        "manifestFiles": ["package.json"],
+        "dependencies": ["@prisma/client", "prisma"],
+        "fileGlobs": ["prisma/schema.prisma"]
+      }
+    }
+  ],
+  "layerHints": {
+    "presentation": ["pages", "views", "components", "ui", "layouts", "screens", "web"],
+    "interface": ["api", "routes", "router", "controllers", "handlers", "gateway", "middleware"],
+    "business": ["services", "domain", "core", "engine", "usecases", "modules", "store", "workflows"],
+    "infrastructure": ["db", "database", "prisma", "repositories", "dao", "infra", "storage", "cache", "clients"]
+  },
+  "utilityPathKeywords": ["utils", "common", "shared", "types", "constants", "helpers", "assets", "__tests__"]
+}

@@ -1,0 +1,282 @@
+import {
+  ArrowLeft,
+  Download,
+  FileCode2,
+  FileImage,
+  Globe,
+  Layers,
+  LayoutDashboard,
+  Palette,
+  Route,
+  ShieldCheck,
+} from "lucide-react";
+import { GRAPH_THEMES, THEME_LIST, type ThemeId } from "../themes/tokens";
+
+export type WorkbenchTab = "overview" | "architecture" | "flows";
+
+interface HeaderBarProps {
+  mode: "discovery" | "workbench";
+  projectName?: string;
+  activeTab: WorkbenchTab;
+  themeId: ThemeId;
+  exportBusy: boolean;
+  onBackToDiscovery: () => void;
+  onSelectTab: (tab: WorkbenchTab) => void;
+  onChangeTheme: (themeId: ThemeId) => void;
+  onExportSvg: () => void;
+  onExportPng: () => void;
+  onExportHtml: () => void;
+  onOpenFolder?: () => void;
+}
+
+export function HeaderBar({
+  mode,
+  projectName,
+  activeTab,
+  themeId,
+  exportBusy,
+  onBackToDiscovery,
+  onSelectTab,
+  onChangeTheme,
+  onExportSvg,
+  onExportPng,
+  onExportHtml,
+  onOpenFolder,
+}: HeaderBarProps) {
+  const theme = GRAPH_THEMES[themeId];
+
+  return (
+    <header
+      className="flex h-14 shrink-0 items-center justify-between border-b px-4 transition-colors"
+      style={{
+        backgroundColor: theme.ui.surfaceBg,
+        borderColor: theme.ui.border,
+        color: theme.ui.textPrimary,
+      }}
+    >
+      {/* 左侧品牌 / 返回与项目名 */}
+      <div className="flex items-center gap-3">
+        {mode === "workbench" ? (
+          <>
+            <button
+              type="button"
+              onClick={onBackToDiscovery}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-85"
+              style={{
+                borderColor: theme.ui.border,
+                backgroundColor: theme.ui.surfaceMuted,
+                color: theme.ui.textPrimary,
+              }}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              项目台
+            </button>
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold tracking-tight">
+                {projectName}
+              </span>
+              <span
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                style={{
+                  backgroundColor: theme.ui.surfaceMuted,
+                  color: theme.ui.textSecondary,
+                }}
+              >
+                <ShieldCheck className="h-3 w-3" />
+                零 AI 纯离线
+              </span>
+            </div>
+          </>
+        ) : (
+          <div className="flex items-center gap-2.5">
+            <div
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-xs font-bold"
+              style={{
+                backgroundColor: theme.ui.accentBg,
+                color: theme.ui.accentText,
+              }}
+            >
+              RA
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-bold tracking-tight">
+                  RepoAtlas
+                </span>
+                <span
+                  className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: theme.ui.surfaceMuted,
+                    color: theme.ui.textSecondary,
+                  }}
+                >
+                  M0 基座验证
+                </span>
+              </div>
+              <div
+                className="text-[11px]"
+                style={{ color: theme.ui.textSecondary }}
+              >
+                零 AI 纯离线 · 多语言代码架构与汇报工具
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 中间 3 大核心视图 Tab（工作台模式） */}
+      {mode === "workbench" && (
+        <nav
+          className="flex items-center gap-1 rounded-xl border p-1"
+          style={{
+            backgroundColor: theme.ui.surfaceMuted,
+            borderColor: theme.ui.border,
+          }}
+        >
+          {(
+            [
+              {
+                id: "overview",
+                label: "项目概览",
+                Icon: LayoutDashboard,
+              },
+              {
+                id: "architecture",
+                label: "技术架构图",
+                Icon: Layers,
+              },
+              {
+                id: "flows",
+                label: "调用流程图",
+                Icon: Route,
+              },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onSelectTab(id)}
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition"
+                style={{
+                  backgroundColor: active ? theme.ui.surfaceBg : "transparent",
+                  color: active ? theme.ui.textPrimary : theme.ui.textSecondary,
+                  boxShadow: active
+                    ? "0 1px 2px rgba(15, 23, 42, 0.08)"
+                    : "none",
+                }}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {/* 右侧：皮肤切换 + 导出操作 */}
+      <div className="flex items-center gap-2">
+        {/* 3 套皮肤切换器 */}
+        <div
+          className="flex items-center gap-1 rounded-lg border px-1.5 py-1"
+          style={{
+            backgroundColor: theme.ui.surfaceMuted,
+            borderColor: theme.ui.border,
+          }}
+          title="切换画布与导出统一汇报皮肤"
+        >
+          <Palette
+            className="ml-1 h-3.5 w-3.5"
+            style={{ color: theme.ui.textSecondary }}
+          />
+          {THEME_LIST.map((item) => {
+            const selected = item.id === themeId;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onChangeTheme(item.id)}
+                className="rounded-md px-2 py-1 text-[11px] font-medium transition"
+                style={{
+                  backgroundColor: selected
+                    ? theme.ui.surfaceBg
+                    : "transparent",
+                  color: selected
+                    ? theme.ui.textPrimary
+                    : theme.ui.textSecondary,
+                }}
+              >
+                {item.name}
+              </button>
+            );
+          })}
+        </div>
+
+        {mode === "workbench" ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={exportBusy}
+              onClick={onExportSvg}
+              className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-85 disabled:opacity-50"
+              style={{
+                borderColor: theme.ui.border,
+                backgroundColor: theme.ui.surfaceBg,
+                color: theme.ui.textPrimary,
+              }}
+              title="导出零 foreignObject 纯矢量 SVG（可拖入 Figma/PPT 解组编辑）"
+            >
+              <FileCode2 className="h-3.5 w-3.5" />
+              SVG
+            </button>
+            <button
+              type="button"
+              disabled={exportBusy}
+              onClick={onExportPng}
+              className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-85 disabled:opacity-50"
+              style={{
+                borderColor: theme.ui.border,
+                backgroundColor: theme.ui.surfaceBg,
+                color: theme.ui.textPrimary,
+              }}
+              title="导出 2x 高清 PNG"
+            >
+              <FileImage className="h-3.5 w-3.5" />
+              PNG 2x
+            </button>
+            <button
+              type="button"
+              disabled={exportBusy}
+              onClick={onExportHtml}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition hover:opacity-90 disabled:opacity-50"
+              style={{
+                backgroundColor: theme.ui.accentBg,
+                color: theme.ui.accentText,
+              }}
+              title="导出零外网 CDN 依赖的单文件离线 HTML 汇报页"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              导出离线 HTML
+            </button>
+          </div>
+        ) : (
+          onOpenFolder && (
+            <button
+              type="button"
+              onClick={onOpenFolder}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition hover:opacity-90"
+              style={{
+                backgroundColor: theme.ui.accentBg,
+                color: theme.ui.accentText,
+              }}
+            >
+              <Download className="h-3.5 w-3.5" />
+              导入本地项目
+            </button>
+          )
+        )}
+      </div>
+    </header>
+  );
+}

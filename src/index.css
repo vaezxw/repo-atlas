@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family:
+    "PingFang SC", "Microsoft YaHei", "Segoe UI", -apple-system, BlinkMacSystemFont,
+    sans-serif;
+}
+
+.ra-svg-host svg {
+  display: block;
+  user-select: none;
+}
+
+.ra-svg-host .ra-node:hover rect:first-of-type {
+  stroke-width: 2.2px;
+}
