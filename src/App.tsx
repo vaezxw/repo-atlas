@@ -55,6 +55,15 @@ import {
   restoreHiddenInMemory,
 } from "./utils/annotationsStore";
 import { buildCallFlowLocal } from "./utils/callFlowBuilder";
+import {
+  canonicalizeProjectPath,
+  findWorkspaceProject,
+  loadWorkspaceProjectsFromStorage,
+  removeWorkspaceProject,
+  saveWorkspaceProjectsToStorage,
+  upsertWorkspaceProject,
+  type WorkspaceProjectEntry,
+} from "./utils/workspaceProjects";
 
 export default function App() {
   const isDesktop = isTauriRuntime();
@@ -67,10 +76,15 @@ export default function App() {
   const [showMiddleware, setShowMiddleware] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
 
-  const [ir, setIr] = useState<ProjectGraphIR | null>(null);
+  const [workspaceProjects, setWorkspaceProjects] = useState<
+    WorkspaceProjectEntry[]
+  >(() => loadWorkspaceProjectsFromStorage());
   const [activeRealProjectPath, setActiveRealProjectPath] = useState<
     string | null
-  >(null);
+  >(workspaceProjects[0]?.rootPath ?? null);
+  const [ir, setIr] = useState<ProjectGraphIR | null>(
+    workspaceProjects[0]?.ir ?? null
+  );
   const [engineInfo, setEngineInfo] = useState<EngineInfo | null>(null);
   const [layout, setLayout] = useState<GraphLayoutResult | null>(null);
   const [layoutLoading, setLayoutLoading] = useState(false);
@@ -105,9 +119,27 @@ export default function App() {
 
   useEffect(() => {
     void fetchEngineInfo().then(setEngineInfo);
-    void fetchDemoGraphIr().then((demo) => setIr(demo));
+    // Prefetch demo IR for the demo workbench only; do not seed the workspace list.
+    void fetchDemoGraphIr().then((demo) => {
+      setIr((current) => current ?? demo);
+    });
   }, []);
 
+  useEffect(() => {
+    saveWorkspaceProjectsToStorage(workspaceProjects);
+  }, [workspaceProjects]);
+
+  const activateWorkspaceEntry = useCallback(
+    (entry: WorkspaceProjectEntry, nextMode: "discovery" | "workbench" = "workbench") => {
+      setIr(entry.ir);
+      setActiveRealProjectPath(entry.rootPath);
+      setViewMode("compact");
+      setSelectedNodeId(null);
+      setActiveTab("architecture");
+      setMode(nextMode);
+    },
+    []
+  );
   const activeGraph = useMemo(() => {
     if (!ir) return null;
     return selectGraphForViewMode(ir, viewMode);
@@ -304,26 +336,74 @@ export default function App() {
     }
   }, []);
 
-  const handleAnalyzeProject = useCallback(async (targetPath: string) => {
-    setScanningProjectPath(targetPath);
-    setErrorMessage(null);
-    try {
-      const scanned = await scanLocalProject(targetPath);
-      setIr(scanned);
-      setActiveRealProjectPath(targetPath);
-      setViewMode("compact");
-      setSelectedNodeId(null);
-      setSelectedEdgeId(null);
-      setSearchQuery("");
-      setActiveTab("architecture");
-      setMode("workbench");
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setScanningProjectPath(null);
-    }
-  }, []);
+const handleAnalyzeProject = useCallback(
+    async (targetPath: string) => {
+      setScanningProjectPath(targetPath);
+      setErrorMessage(null);
+      try {
+        const scanned = await scanLocalProject(targetPath);
+        setWorkspaceProjects((prev) => {
+          const next = upsertWorkspaceProject(prev, scanned);
+          return next;
+        });
+        // Upsert against the latest list via functional update above; activate from a
+        // fresh canonical lookup on the scanned IR so concurrent imports still append.
+        const activatedEntry: WorkspaceProjectEntry = {
+          canonicalPath: canonicalizeProjectPath(scanned.rootPath),
+          rootPath: scanned.rootPath,
+          projectName: scanned.projectName,
+          projectId: scanned.projectId,
+          ir: scanned,
+          importedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        activateWorkspaceEntry(activatedEntry, "workbench");
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : String(err));
+      } finally {
+        setScanningProjectPath(null);
+      }
+    },
+    [activateWorkspaceEntry]
+  );
 
+  const handleSelectWorkspaceProject = useCallback(
+    (pathOrCanonical: string) => {
+      const entry = findWorkspaceProject(workspaceProjects, pathOrCanonical);
+      if (!entry) return;
+      setErrorMessage(null);
+      activateWorkspaceEntry(entry, "workbench");
+    },
+    [activateWorkspaceEntry, workspaceProjects]
+  );
+
+  const handleRemoveWorkspaceProject = useCallback(
+    (pathOrCanonical: string) => {
+      const key = canonicalizeProjectPath(pathOrCanonical);
+      const removingActive =
+        activeRealProjectPath !== null &&
+        canonicalizeProjectPath(activeRealProjectPath) === key;
+      const next = removeWorkspaceProject(workspaceProjects, key);
+      setWorkspaceProjects(next);
+      if (!removingActive) return;
+      const fallback = next[0] ?? null;
+      if (fallback) {
+        activateWorkspaceEntry(fallback, mode);
+        return;
+      }
+      setActiveRealProjectPath(null);
+      void fetchDemoGraphIr().then(setIr);
+      if (mode === "workbench") {
+        setMode("discovery");
+      }
+    },
+    [
+      activateWorkspaceEntry,
+      activeRealProjectPath,
+      mode,
+      workspaceProjects,
+    ]
+  );
   const handlePickSingleProject = useCallback(async () => {
     setErrorMessage(null);
     const chosen = await pickLocalDirectory("选择要导入分析的单个本地项目目录");
@@ -377,6 +457,7 @@ export default function App() {
   const handleOpenDemo = async () => {
     setErrorMessage(null);
     const demo = await fetchDemoGraphIr();
+    // Demo is a preview only — do not upsert into the persisted workspace list.
     setIr(demo);
     setActiveRealProjectPath(null);
     setViewMode("compact");
@@ -386,7 +467,6 @@ export default function App() {
     setActiveTab("architecture");
     setMode("workbench");
   };
-
   const handleRescanCurrent = async () => {
     if (!activeRealProjectPath) return;
     await handleAnalyzeProject(activeRealProjectPath);
@@ -567,6 +647,8 @@ export default function App() {
       <HeaderBar
         mode={mode}
         projectName={ir?.projectName}
+        workspaceProjects={workspaceProjects}
+        activeProjectPath={activeRealProjectPath}
         activeTab={activeTab}
         themeId={themeId}
         exportBusy={exportBusy}
@@ -575,6 +657,7 @@ export default function App() {
         onBackToDiscovery={() => setMode("discovery")}
         onSelectTab={setActiveTab}
         onChangeTheme={setThemeId}
+        onSelectWorkspaceProject={handleSelectWorkspaceProject}
         onRescan={() => void handleRescanCurrent()}
         onExportSvg={() => handleExportSvg()}
         onExportPng={() => void handleExportPng()}
@@ -591,6 +674,8 @@ export default function App() {
           discovering={discovering}
           discoveryResult={discoveryResult}
           inspectedProject={inspectedProject}
+          workspaceProjects={workspaceProjects}
+          activeProjectPath={activeRealProjectPath}
           maxDepth={maxDepth}
           errorMessage={errorMessage}
           onChangeMaxDepth={setMaxDepth}
@@ -600,6 +685,8 @@ export default function App() {
           onPickParentFolder={() => void handlePickParentFolder()}
           onStopDiscovery={() => void handleStopDiscovery()}
           onAnalyzeProject={(p) => void handleAnalyzeProject(p)}
+          onSelectWorkspaceProject={handleSelectWorkspaceProject}
+          onRemoveWorkspaceProject={handleRemoveWorkspaceProject}
           onOpenDemo={() => void handleOpenDemo()}
         />
       ) : (

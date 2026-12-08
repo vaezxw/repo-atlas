@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Trash2,
   Upload,
 } from "lucide-react";
 import { GRAPH_THEMES, type ThemeId } from "../themes/tokens";
@@ -28,6 +29,10 @@ import {
   filterDiscoveredProjects,
   getLanguageColor,
 } from "../utils/discoveryFilter";
+import {
+  canonicalizeProjectPath,
+  type WorkspaceProjectEntry,
+} from "../utils/workspaceProjects";
 
 interface ProjectDiscoveryViewProps {
   themeId: ThemeId;
@@ -37,6 +42,8 @@ interface ProjectDiscoveryViewProps {
   discovering: boolean;
   discoveryResult: DiscoveryResult | null;
   inspectedProject: DiscoveredProject | null;
+  workspaceProjects?: WorkspaceProjectEntry[];
+  activeProjectPath?: string | null;
   maxDepth: number;
   errorMessage: string | null;
   onChangeMaxDepth: (depth: number) => void;
@@ -46,6 +53,8 @@ interface ProjectDiscoveryViewProps {
   onPickParentFolder: () => void;
   onStopDiscovery: () => void;
   onAnalyzeProject: (rootPath: string) => void;
+  onSelectWorkspaceProject?: (pathOrCanonical: string) => void;
+  onRemoveWorkspaceProject?: (pathOrCanonical: string) => void;
   onOpenDemo: () => void;
 }
 
@@ -57,6 +66,8 @@ export function ProjectDiscoveryView({
   discovering,
   discoveryResult,
   inspectedProject,
+  workspaceProjects = [],
+  activeProjectPath = null,
   maxDepth,
   errorMessage,
   onChangeMaxDepth,
@@ -66,6 +77,8 @@ export function ProjectDiscoveryView({
   onPickParentFolder,
   onStopDiscovery,
   onAnalyzeProject,
+  onSelectWorkspaceProject,
+  onRemoveWorkspaceProject,
   onOpenDemo,
 }: ProjectDiscoveryViewProps) {
   const theme = GRAPH_THEMES[themeId];
@@ -440,6 +453,118 @@ export function ProjectDiscoveryView({
           <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-2.5 text-xs text-red-700">
             {errorMessage}
           </div>
+        )}
+
+        {/* 已导入多项目工作区：追加导入不会丢弃先前项目，删除需显式操作 */}
+        {workspaceProjects.length > 0 && (
+          <section
+            className="space-y-3 rounded-2xl border p-4"
+            style={{
+              backgroundColor: theme.ui.surfaceBg,
+              borderColor: theme.ui.border,
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <FolderGit2
+                  className="h-4 w-4"
+                  style={{ color: theme.layers.business.accent }}
+                />
+                已导入工作区（{workspaceProjects.length}）
+              </div>
+              <span
+                className="text-[11px]"
+                style={{ color: theme.ui.textSecondary }}
+              >
+                再次导入同路径会更新而非复制；切换不会清空列表
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+              {workspaceProjects.map((entry) => {
+                const isActive =
+                  activeProjectPath !== null &&
+                  canonicalizeProjectPath(activeProjectPath) ===
+                    entry.canonicalPath;
+                const isAnalyzing =
+                  scanningProjectPath !== null &&
+                  canonicalizeProjectPath(scanningProjectPath) ===
+                    entry.canonicalPath;
+                return (
+                  <div
+                    key={entry.canonicalPath}
+                    className="flex items-start justify-between gap-3 rounded-xl border px-3 py-2.5"
+                    style={{
+                      borderColor: isActive
+                        ? theme.layers.business.accent
+                        : theme.ui.border,
+                      backgroundColor: theme.ui.pageBg,
+                    }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-xs font-semibold">
+                          {entry.projectName}
+                        </span>
+                        {isActive && (
+                          <span
+                            className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+                            style={{
+                              backgroundColor: theme.ui.accentBg,
+                              color: theme.ui.accentText,
+                            }}
+                          >
+                            当前
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className="mt-0.5 truncate font-mono text-[10px]"
+                        style={{ color: theme.ui.textSecondary }}
+                        title={entry.rootPath}
+                      >
+                        {entry.rootPath}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isAnalyzing}
+                        onClick={() =>
+                          onSelectWorkspaceProject?.(entry.canonicalPath)
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition hover:opacity-85 disabled:opacity-50"
+                        style={{
+                          borderColor: theme.ui.border,
+                          backgroundColor: theme.ui.surfaceMuted,
+                          color: theme.ui.textPrimary,
+                        }}
+                      >
+                        <Layers className="h-3 w-3" />
+                        打开
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isAnalyzing}
+                        onClick={() =>
+                          onRemoveWorkspaceProject?.(entry.canonicalPath)
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition hover:opacity-85 disabled:opacity-50"
+                        style={{
+                          borderColor: theme.ui.border,
+                          backgroundColor: theme.ui.surfaceBg,
+                          color: theme.ui.textSecondary,
+                        }}
+                        title="从工作区显式移除（不会删除磁盘上的代码）"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        移除
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
         )}
 
         {/* 已发现项目工作区（PRD 4.1 顶部统计筛选条 + 资产卡片/列表） */}
