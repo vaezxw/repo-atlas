@@ -1,6 +1,13 @@
+import type { ElkNode } from "elkjs/lib/elk-api";
 import type { EdgeKind, LayerKind, NodeKind } from "../types/graphIr";
 
 export type LayoutDirection = "DOWN" | "RIGHT";
+
+export type LayoutEngineMode = "worker" | "main-thread" | "fallback";
+
+export interface ElkLayoutAdapter {
+  layout(graph: ElkNode): Promise<ElkNode>;
+}
 
 export interface LayoutRequest {
   requestId: number;
@@ -91,6 +98,9 @@ export interface GraphLayoutResult {
   edges: PositionedEdge[];
   hiddenUtilityCount: number;
   hiddenMiddlewareCount?: number;
+  engineMode?: LayoutEngineMode;
+  fallbackReason?: string | null;
+  sanitizedDroppedEdges?: number;
 }
 
 export interface LayoutWorkerResponse {
