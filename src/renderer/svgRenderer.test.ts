@@ -128,4 +128,47 @@ describe("纯矢量 SVG 渲染内核与多皮肤/离线导出闭环", () => {
       sanitizePathForReport(privateIr.rootPath, privateIr.projectName, true)
     );
   });
+
+  it("离线 HTML 支持 ExportReportModal 透传的汇报人、自定义中文名、调用流 SVG 与章节过滤", () => {
+    const firstNode = FALLBACK_DEMO_GRAPH_IR.nodes[0];
+    const hiddenNode = FALLBACK_DEMO_GRAPH_IR.nodes[1];
+    const irWithCustom = {
+      ...FALLBACK_DEMO_GRAPH_IR,
+      rootPath: "C:\\Users\\secret-user\\code\\demo",
+      nodes: FALLBACK_DEMO_GRAPH_IR.nodes.map((n) =>
+        n.id === hiddenNode.id ? { ...n, hidden: true } : n
+      ),
+    };
+    const html = buildOfflineHtmlReport(
+      '<svg width="400" height="200"><rect width="10" height="10"/></svg>',
+      irWithCustom,
+      {
+        themeId: "deep-space",
+        anonymizeLocalPath: true,
+        reportTitle: "Q4 架构评审汇报",
+        reporter: "架构组张三",
+        reportDate: "2026-12-08",
+        sections: {
+          projectOverview: true,
+          layeredArchitecture: true,
+          entryCallFlow: true,
+          moduleApiAppendix: true,
+        },
+        callFlowSvgMarkup:
+          '<svg width="400" height="200"><text>核心下单链路</text></svg>',
+        displayNames: {
+          [firstNode.id]: "前端统一工作台",
+        },
+      }
+    );
+
+    expect(html).toContain("Q4 架构评审汇报");
+    expect(html).toContain("架构组张三");
+    expect(html).toContain("2026-12-08");
+    expect(html).toContain("核心入口调用流程图（纯矢量 SVG）");
+    expect(html).toContain("核心下单链路");
+    expect(html).toContain("前端统一工作台");
+    expect(html).not.toContain("C:\\Users\\secret-user");
+    expect(html).not.toContain(hiddenNode.qualifiedName);
+  });
 });

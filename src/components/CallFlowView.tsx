@@ -23,7 +23,7 @@ import {
   type RenderedSvgArtifact,
 } from "../renderer/callFlowRenderer";
 import { GRAPH_THEMES, type ThemeId } from "../themes/tokens";
-import type { EntryPoint, ProjectGraphIR } from "../types/graphIr";
+import type { CallFlowGraph, EntryPoint, ProjectGraphIR } from "../types/graphIr";
 import { buildCallFlowLocal } from "../utils/callFlowBuilder";
 
 export interface CallFlowExportSnapshot {
@@ -32,6 +32,7 @@ export interface CallFlowExportSnapshot {
   height: number;
   mode: CallFlowDiagramMode;
   title: string;
+  flowGraph: CallFlowGraph;
 }
 
 interface CallFlowViewProps {
@@ -222,6 +223,7 @@ export function CallFlowView({
       height: exportArtifact.height,
       mode: diagramMode,
       title: flowGraph.entryTitles[0] ?? "call-flow",
+      flowGraph,
     });
   }, [flowGraph, ir, themeId, diagramMode, onExportSnapshotChange]);
 

@@ -1,11 +1,21 @@
 import { GRAPH_THEMES, type ThemeId } from "../themes/tokens";
 import type { ProjectGraphIR } from "../types/graphIr";
 import { escapeXml } from "../renderer/svgRenderer";
+import {
+  DEFAULT_MARKDOWN_SECTIONS,
+  redactPath,
+  type MarkdownReportSections,
+} from "./markdownExporter";
 
 export interface OfflineHtmlOptions {
   themeId: ThemeId;
   anonymizeLocalPath?: boolean;
   reportTitle?: string;
+  reporter?: string;
+  reportDate?: string;
+  sections?: Partial<MarkdownReportSections>;
+  callFlowSvgMarkup?: string | null;
+  displayNames?: Record<string, string>;
 }
 
 /**
@@ -40,17 +50,34 @@ export function buildOfflineHtmlReport(
     anonymize
   );
   const title = options.reportTitle ?? `${ir.projectName} — 架构分析汇报`;
+  const reporter = options.reporter?.trim() || null;
+  const reportDate = options.reportDate?.trim() || ir.generatedAt;
+  const sections: MarkdownReportSections = {
+    ...DEFAULT_MARKDOWN_SECTIONS,
+    ...options.sections,
+  };
+  const showCallFlowSection =
+    sections.entryCallFlow && Boolean(options.callFlowSvgMarkup);
 
   const moduleRows = ir.nodes
-    .map(
-      (n) => `<tr>
-        <td><strong>${escapeXml(n.label)}</strong><div class="mono muted">${escapeXml(n.qualifiedName)}</div></td>
+    .filter((n) => !n.hidden)
+    .map((n) => {
+      const displayLabel =
+        options.displayNames?.[n.id] ?? n.customName ?? n.label;
+      const safeRelPath = n.relativePath
+        ? redactPath(n.relativePath, {
+            projectRoot: ir.rootPath,
+            enabled: anonymize,
+          })
+        : "-";
+      return `<tr>
+        <td><strong>${escapeXml(displayLabel)}</strong><div class="mono muted">${escapeXml(n.qualifiedName)}</div></td>
         <td><span class="badge">${escapeXml(n.layer)}</span></td>
         <td>${escapeXml(n.language ?? n.kind)}</td>
-        <td class="mono">${escapeXml(n.relativePath ?? "-")}</td>
+        <td class="mono">${escapeXml(safeRelPath)}</td>
         <td class="num">${n.lineCount}</td>
-      </tr>`
-    )
+      </tr>`;
+    })
     .join("\n");
 
   const frameworkBadges = [
@@ -201,15 +228,18 @@ export function buildOfflineHtmlReport(
       <div class="brand">RepoAtlas 离线汇报</div>
       <div class="muted" style="font-size:12px;margin-bottom:16px;">纯离线静态分析 · 零外网依赖</div>
       <nav class="nav">
-        <a href="#overview">1. 项目概览</a>
-        <a href="#architecture">2. 分层技术架构图</a>
-        <a href="#appendix">3. 核心模块清单</a>
+        ${sections.projectOverview ? '<a href="#overview">1. 项目概览</a>' : ""}
+        ${sections.layeredArchitecture ? '<a href="#architecture">2. 分层技术架构图</a>' : ""}
+        ${showCallFlowSection ? '<a href="#callflow">3. 核心入口调用流程图</a>' : ""}
+        ${sections.moduleApiAppendix ? `<a href="#appendix">${showCallFlowSection ? "4" : "3"}. 核心模块清单</a>` : ""}
       </nav>
     </aside>
     <main>
-      <section id="overview" class="card">
+      ${
+        sections.projectOverview
+          ? `<section id="overview" class="card">
         <h1 style="margin:0 0 6px 0;font-size:22px;">${escapeXml(title)}</h1>
-        <div class="muted" style="font-size:12.5px;">项目路径：<code>${escapeXml(displayPath)}</code> · 皮肤：${escapeXml(theme.name)} · 生成时间：${escapeXml(ir.generatedAt)}</div>
+        <div class="muted" style="font-size:12.5px;">项目路径：<code>${escapeXml(displayPath)}</code>${reporter ? ` · 汇报人：${escapeXml(reporter)}` : ""} · 皮肤：${escapeXml(theme.name)} · 日期：${escapeXml(reportDate)}</div>
         <div style="margin-top:10px;">${frameworkBadges || '<span class="badge">Static Analysis</span>'}</div>
         <div class="stats">
           <div class="stat"><div class="val">${ir.nodes.length}</div><div class="lbl">核心架构节点</div></div>
@@ -217,9 +247,13 @@ export function buildOfflineHtmlReport(
           <div class="stat"><div class="val">${ir.summary.analyzedFiles}</div><div class="lbl">已解析源码文件</div></div>
           <div class="stat"><div class="val">${ir.summary.totalLines}</div><div class="lbl">代码总行数</div></div>
         </div>
-      </section>
+      </section>`
+          : ""
+      }
 
-      <section id="architecture" class="card">
+      ${
+        sections.layeredArchitecture
+          ? `<section id="architecture" class="card">
         <div class="toolbar">
           <strong style="margin-right:auto;">分层技术架构图（纯矢量 SVG）</strong>
           <button type="button" id="btn-zoom-in">放大 +</button>
@@ -231,9 +265,24 @@ export function buildOfflineHtmlReport(
             ${svgMarkup}
           </div>
         </div>
-      </section>
+      </section>`
+          : ""
+      }
 
-      <section id="appendix" class="card">
+      ${
+        showCallFlowSection
+          ? `<section id="callflow" class="card">
+        <h2 style="margin:0 0 12px 0;font-size:16px;">核心入口调用流程图（纯矢量 SVG）</h2>
+        <div class="viewport" style="height:520px;overflow:auto;cursor:default;">
+          ${options.callFlowSvgMarkup}
+        </div>
+      </section>`
+          : ""
+      }
+
+      ${
+        sections.moduleApiAppendix
+          ? `<section id="appendix" class="card">
         <h2 style="margin:0 0 12px 0;font-size:16px;">核心模块与源码路径附录</h2>
         <table>
           <thead>
@@ -249,13 +298,16 @@ export function buildOfflineHtmlReport(
             ${moduleRows}
           </tbody>
         </table>
-      </section>
+      </section>`
+          : ""
+      }
     </main>
   </div>
   <script>
     (function () {
       var vp = document.getElementById("viewport");
       var stage = document.getElementById("stage");
+      if (!vp || !stage) return;
       var scale = 0.85, tx = 20, ty = 20, dragging = false, sx = 0, sy = 0;
       function apply() {
         stage.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")";

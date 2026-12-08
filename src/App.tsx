@@ -4,6 +4,10 @@ import {
   CallFlowView,
   type CallFlowExportSnapshot,
 } from "./components/CallFlowView";
+import {
+  ExportReportModal,
+  type ExportReportPayload,
+} from "./components/ExportReportModal";
 import { HeaderBar, type WorkbenchTab } from "./components/HeaderBar";
 import { OverviewView } from "./components/OverviewView";
 import { ProjectDiscoveryView } from "./components/ProjectDiscoveryView";
@@ -18,6 +22,10 @@ import {
   selectGraphForViewMode,
   sharedElkWorker,
 } from "./layout/elkWorkerClient";
+import {
+  renderCallFlowToSvg,
+  renderSequenceDiagramToSvg,
+} from "./renderer/callFlowRenderer";
 import { renderGraphToSvg } from "./renderer/svgRenderer";
 import {
   cancelLocalDiscovery,
@@ -46,6 +54,7 @@ import {
   patchAnnotationsInMemory,
   restoreHiddenInMemory,
 } from "./utils/annotationsStore";
+import { buildCallFlowLocal } from "./utils/callFlowBuilder";
 
 export default function App() {
   const isDesktop = isTauriRuntime();
@@ -80,11 +89,19 @@ export default function App() {
   const activeScanIdRef = useRef<string | null>(null);
 
   const [exportBusy, setExportBusy] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [callFlowExport, setCallFlowExport] =
     useState<CallFlowExportSnapshot | null>(null);
+
+  useEffect(() => {
+    if (!exportNotice) return;
+    const timer = window.setTimeout(() => setExportNotice(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [exportNotice]);
 
   useEffect(() => {
     void fetchEngineInfo().then(setEngineInfo);
@@ -100,6 +117,34 @@ export default function App() {
     if (!activeGraph) return [];
     return activeGraph.nodes.filter((n) => Boolean(n.hidden));
   }, [activeGraph]);
+
+  // 汇总用户双击改名映射（覆盖详细节点与精简聚合节点）
+  const displayNames = useMemo(() => {
+    if (!ir) return {};
+    const map: Record<string, string> = {};
+    for (const node of [...ir.nodes, ...(ir.compactGraph?.nodes ?? [])]) {
+      const custom = node.customName?.trim();
+      if (custom) {
+        map[node.id] = custom;
+      }
+    }
+    return map;
+  }, [ir]);
+
+  // 构造导出用架构图 IR（剔除用户已隐藏节点，保留完整入口与调用边供 Mermaid / Markdown 导出）
+  const exportArchitectureGraph = useMemo<ProjectGraphIR | null>(() => {
+    if (!ir) return null;
+    const visibleNodes = ir.nodes.filter((n) => !n.hidden);
+    const visibleIds = new Set(visibleNodes.map((n) => n.id));
+    const visibleEdges = ir.edges.filter(
+      (e) => visibleIds.has(e.source) && visibleIds.has(e.target)
+    );
+    return {
+      ...ir,
+      nodes: visibleNodes,
+      edges: visibleEdges,
+    };
+  }, [ir]);
 
   // 搜索高亮匹配节点 ID 列表
   const searchMatchedNodeIds = useMemo(() => {
@@ -347,20 +392,36 @@ export default function App() {
     await handleAnalyzeProject(activeRealProjectPath);
   };
 
-  const buildCurrentExportPayload = () => {
+  const buildCurrentExportPayload = (targetThemeId: ThemeId = themeId) => {
     if (!ir) return null;
     if (activeTab === "flows" && callFlowExport) {
+      const artifact =
+        targetThemeId === themeId
+          ? {
+              svg: callFlowExport.svg,
+              width: callFlowExport.width,
+              height: callFlowExport.height,
+            }
+          : callFlowExport.mode === "sequence"
+            ? renderSequenceDiagramToSvg(callFlowExport.flowGraph, ir, {
+                themeId: targetThemeId,
+                includeHeader: true,
+              })
+            : renderCallFlowToSvg(callFlowExport.flowGraph, ir, {
+                themeId: targetThemeId,
+                includeHeader: true,
+              });
       return {
-        svg: callFlowExport.svg,
-        width: callFlowExport.width,
-        height: callFlowExport.height,
+        svg: artifact.svg,
+        width: artifact.width,
+        height: artifact.height,
         slug: `call-${callFlowExport.mode}`,
         reportTitle: `${ir.projectName} — 调用${callFlowExport.mode === "sequence" ? "时序图" : "流程图"}汇报`,
       };
     }
     if (!layout) return null;
     const svg = renderGraphToSvg(layout, ir, {
-      themeId,
+      themeId: targetThemeId,
       selectedNodeId: null,
       selectedEdgeId: null,
       includeHeader: true,
@@ -374,18 +435,45 @@ export default function App() {
     };
   };
 
-  const handleExportSvg = () => {
-    const payload = buildCurrentExportPayload();
+  const buildCallFlowSvgForReport = (targetThemeId: ThemeId): string | null => {
+    if (!ir) return null;
+    if (callFlowExport) {
+      if (targetThemeId === themeId) return callFlowExport.svg;
+      return callFlowExport.mode === "sequence"
+        ? renderSequenceDiagramToSvg(callFlowExport.flowGraph, ir, {
+            themeId: targetThemeId,
+            includeHeader: true,
+          }).svg
+        : renderCallFlowToSvg(callFlowExport.flowGraph, ir, {
+            themeId: targetThemeId,
+            includeHeader: true,
+          }).svg;
+    }
+    if (!ir.entryPoints || ir.entryPoints.length === 0) return null;
+    const defaultFlow = buildCallFlowLocal(ir, {
+      entryIds: ir.entryPoints.slice(0, 2).map((ep) => ep.id),
+      maxDepth: 3,
+      filterNoise: true,
+    });
+    return renderCallFlowToSvg(defaultFlow, ir, {
+      themeId: targetThemeId,
+      includeHeader: true,
+    }).svg;
+  };
+
+  const handleExportSvg = (targetThemeId: ThemeId = themeId) => {
+    const payload = buildCurrentExportPayload(targetThemeId);
     if (!ir || !payload) return;
     triggerFileDownload(
       payload.svg,
-      `${ir.projectName}-${payload.slug}-${themeId}.svg`,
+      `${ir.projectName}-${payload.slug}-${targetThemeId}.svg`,
       "image/svg+xml;charset=utf-8"
     );
+    setExportNotice("已导出纯矢量 SVG 文件");
   };
 
-  const handleExportPng = async () => {
-    const payload = buildCurrentExportPayload();
+  const handleExportPng = async (targetThemeId: ThemeId = themeId) => {
+    const payload = buildCurrentExportPayload(targetThemeId);
     if (!ir || !payload) return;
     setExportBusy(true);
     try {
@@ -393,27 +481,72 @@ export default function App() {
         payload.svg,
         payload.width,
         payload.height,
-        `${ir.projectName}-${payload.slug}-${themeId}@2x.png`,
-        GRAPH_THEMES[themeId].canvasBg
+        `${ir.projectName}-${payload.slug}-${targetThemeId}@2x.png`,
+        GRAPH_THEMES[targetThemeId].canvasBg
       );
+      setExportNotice("已导出 2x 高清 PNG 图片");
     } finally {
       setExportBusy(false);
     }
   };
 
-  const handleExportHtml = () => {
-    const payload = buildCurrentExportPayload();
-    if (!ir || !payload) return;
-    const html = buildOfflineHtmlReport(payload.svg, ir, {
-      themeId,
-      anonymizeLocalPath: true,
-      reportTitle: payload.reportTitle,
+  const handleModalExportMarkdown = (modalPayload: ExportReportPayload) => {
+    if (!ir) return;
+    triggerFileDownload(
+      modalPayload.markdown,
+      `${ir.projectName}-architecture-report-${modalPayload.meta.date}.md`,
+      "text/markdown;charset=utf-8"
+    );
+    setExportNotice(
+      modalPayload.redactPaths
+        ? "已导出 Markdown 汇报文档（路径已脱敏）"
+        : "已导出 Markdown 汇报文档"
+    );
+  };
+
+  const handleModalExportHtml = (modalPayload: ExportReportPayload) => {
+    if (!ir) return;
+    const targetThemeId = modalPayload.themeId;
+    const archSvg = layout
+      ? renderGraphToSvg(layout, ir, {
+          themeId: targetThemeId,
+          selectedNodeId: null,
+          selectedEdgeId: null,
+          includeHeader: true,
+        })
+      : (buildCurrentExportPayload(targetThemeId)?.svg ?? "");
+    const callFlowSvg = modalPayload.sections.entryCallFlow
+      ? buildCallFlowSvgForReport(targetThemeId)
+      : null;
+
+    const html = buildOfflineHtmlReport(archSvg, ir, {
+      themeId: targetThemeId,
+      anonymizeLocalPath: modalPayload.redactPaths,
+      reportTitle: modalPayload.meta.title,
+      reporter: modalPayload.meta.reporter,
+      reportDate: modalPayload.meta.date,
+      sections: modalPayload.sections,
+      callFlowSvgMarkup: callFlowSvg,
+      displayNames,
     });
     triggerFileDownload(
       html,
-      `${ir.projectName}-${payload.slug}-report-${themeId}.html`,
+      `${ir.projectName}-report-${targetThemeId}-${modalPayload.meta.date}.html`,
       "text/html;charset=utf-8"
     );
+    setExportNotice("已导出独立离线 HTML 汇报页");
+  };
+
+  const handleModalExportSvg = (modalPayload: ExportReportPayload) => {
+    handleExportSvg(modalPayload.themeId);
+  };
+
+  const handleModalExportPng = (modalPayload: ExportReportPayload) => {
+    void handleExportPng(modalPayload.themeId);
+  };
+
+  const handleModalCopyMermaid = (_mermaid: string) => {
+    setExportNotice("已复制 Mermaid 架构图代码到剪贴板");
   };
 
   const theme = GRAPH_THEMES[themeId];
@@ -443,9 +576,9 @@ export default function App() {
         onSelectTab={setActiveTab}
         onChangeTheme={setThemeId}
         onRescan={() => void handleRescanCurrent()}
-        onExportSvg={handleExportSvg}
+        onExportSvg={() => handleExportSvg()}
         onExportPng={() => void handleExportPng()}
-        onExportHtml={handleExportHtml}
+        onOpenExportModal={() => setExportModalOpen(true)}
         onOpenFolder={() => void handlePickSingleProject()}
       />
 
@@ -540,6 +673,36 @@ export default function App() {
             }}
             onUpdateNodeAnnotation={handleUpdateNodeAnnotation}
           />
+        </div>
+      )}
+
+      {ir && (
+        <ExportReportModal
+          open={exportModalOpen}
+          projectOverview={ir}
+          architectureGraph={exportArchitectureGraph}
+          themeId={themeId}
+          displayNames={displayNames}
+          onClose={() => setExportModalOpen(false)}
+          onExportMarkdown={handleModalExportMarkdown}
+          onExportHtml={handleModalExportHtml}
+          onExportSvg={handleModalExportSvg}
+          onExportPng={handleModalExportPng}
+          onCopyMermaid={handleModalCopyMermaid}
+        />
+      )}
+
+      {exportNotice && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-50 rounded-xl border px-3.5 py-2 text-xs font-medium shadow-lg"
+          style={{
+            backgroundColor: theme.ui.surfaceBg,
+            borderColor: theme.ui.border,
+            color: theme.ui.textPrimary,
+          }}
+        >
+          {exportNotice}
         </div>
       )}
     </div>
