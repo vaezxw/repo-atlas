@@ -1,25 +1,39 @@
+pub mod aggregator;
 pub mod demo;
+pub mod discovery;
+pub mod infra;
 pub mod ir;
 pub mod parser;
 pub mod scanner;
 pub mod stable_id;
+pub mod tsconfig;
 
 pub use demo::build_demo_graph_ir;
+pub use discovery::{
+    classify_extension_language, detect_lightweight_stack, detect_root_markers, discover_projects,
+    inspect_single_project, is_monorepo_root, DiscoveryOptions,
+};
+pub use infra::{InfraCategory, InfraScanner};
 pub use ir::{
-    ArchitectureLayer, EdgeKind, EntryPoint, EntryPointKind, GraphEdge, GraphNode, LanguageStat,
-    LayerKind, NodeKind, ProjectGraphIR, ProjectSummary, SourceLocation, StateMachine,
-    StateTransition, GRAPH_IR_SCHEMA_VERSION,
+    ArchitectureLayer, CompactGraphView, DegradedLanguageNotice, DirectoryHotspot,
+    DiscoveredProject, DiscoveryResult, EdgeKind, EntryPoint, EntryPointKind, GraphEdge, GraphNode,
+    LanguageShare, LanguageStat, LayerKind, NodeKind, ProjectGraphIR, ProjectSummary,
+    SourceLocation, StateMachine, StateTransition, GRAPH_IR_SCHEMA_VERSION,
 };
 pub use parser::{parse_source_file, ParsedFileFacts, SourceLanguage};
 pub use scanner::{scan_project, scan_project_with_options, ScanError, ScanOptions};
 pub use stable_id::{
-    compute_project_hash, normalize_relative_path, stable_edge_id, stable_entry_id, stable_node_id,
+    clean_display_path, compute_project_hash, normalize_relative_path, normalize_root_path,
+    stable_edge_id, stable_entry_id, stable_node_id,
 };
+pub use tsconfig::TsConfigResolver;
 
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
@@ -45,11 +59,12 @@ mod tests {
         assert!(json.contains("\"schemaVersion\""));
         assert!(json.contains("\"entryPoints\""));
         assert!(json.contains("\"stateMachines\""));
+        assert!(json.contains("\"hotspotDirectories\""));
     }
 
     #[test]
     fn stable_node_id_is_deterministic_and_path_separator_agnostic() {
-        let hash = compute_project_hash(std::path::Path::new("E:\\projects\\demo-app"));
+        let hash = compute_project_hash(Path::new("E:\\projects\\demo-app"));
         let id_unix = stable_node_id(&hash, "src/services/order.ts", "src.services.order");
         let id_win = stable_node_id(&hash, ".\\src\\services\\order.ts", "src.services.order");
         let id_again = stable_node_id(&hash, "./src/services/order.ts", "src.services.order");
@@ -59,7 +74,6 @@ mod tests {
         assert!(id_unix.starts_with("node_"));
         assert_eq!(id_unix.len(), "node_".len() + 16);
 
-        // 不同符号限定名产生不同 ID
         let other = stable_node_id(&hash, "src/services/order.ts", "src.services.billing");
         assert_ne!(id_unix, other);
     }
@@ -74,7 +88,6 @@ mod tests {
         fs::write(&file, "export function createOrder() { return true; }\n").unwrap();
         let first_scan = scan_project(&dir).expect("first scan");
 
-        // 插入大量注释和空行，改变行号
         fs::write(
             &file,
             "// header\n\n\n\n\n// shifted lines\nexport function createOrder() {\n  return true;\n}\n",
@@ -94,93 +107,508 @@ mod tests {
     }
 
     #[test]
-    fn scan_project_parses_ts_and_python_imports_and_skips_blacklisted_dirs() {
-        let dir = create_temp_project_dir("ts_py_scan");
+    fn scan_project_respects_gitignore_blacklist_size_and_non_utf8() {
+        let dir = create_temp_project_dir("gitignore_and_bounds");
 
-        // 创建应被跳过的目录（.git / node_modules / dist / target）
-        for ignored in [".git", "node_modules/fake-pkg", "dist", "target/debug"] {
+        // .gitignore 忽略规则（无 .git 目录也必须生效）
+        fs::write(dir.join(".gitignore"), "secret_dir/\nignored_file.ts\n").unwrap();
+        fs::create_dir_all(dir.join("secret_dir")).unwrap();
+        fs::write(
+            dir.join("secret_dir/hidden.ts"),
+            "export const secret = 1;\n",
+        )
+        .unwrap();
+        fs::write(dir.join("ignored_file.ts"), "export const x = 1;\n").unwrap();
+
+        // 强过滤黑名单目录
+        for ignored in [".git", "node_modules/fake-pkg", "dist", "target/debug", ".venv"] {
             let p = dir.join(ignored);
             fs::create_dir_all(&p).unwrap();
             fs::write(p.join("ignored.ts"), "export const ignored = 1;\n").unwrap();
         }
 
-        // 创建 TS 源码：pages -> api -> services
+        // 压缩/生成文件 & 超大文件 (> 1MB) & 非 UTF-8 文件
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/app.min.js"), "console.log(1);\n").unwrap();
+        fs::write(dir.join("src/schema.generated.ts"), "export const g = 1;\n").unwrap();
+        let huge = "a".repeat(1024 * 1024 + 128);
+        fs::write(dir.join("src/huge.ts"), huge).unwrap();
+        fs::write(dir.join("src/bad_encoding.ts"), vec![0xff, 0xfe, 0x00, 0x80]).unwrap();
+
+        // 唯一合法业务源码
+        fs::write(
+            dir.join("src/main.ts"),
+            "// 主业务入口\nexport function bootstrap() { return 42; }\n",
+        )
+        .unwrap();
+
+        let ir = scan_project(&dir).expect("scan with boundaries");
+        assert_eq!(ir.summary.analyzed_files, 1, "nodes = {:?}", ir.nodes);
+        assert!(ir.summary.ignored_files >= 4);
+        assert!(ir.warnings.iter().any(|w| w.contains("超过 1MB")));
+        assert!(ir.warnings.iter().any(|w| w.contains("非 UTF-8")));
+        assert!(ir
+            .nodes
+            .iter()
+            .all(|n| n.relative_path.as_deref() == Some("src/main.ts")));
+        // 绝对红线：严禁向被扫描项目目录写入 .repoatlas
+        assert!(!dir.join(".repoatlas").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_project_resolves_tsconfig_paths_nestjs_routes_calls_http_and_infra() {
+        let dir = create_temp_project_dir("ts_deep_ast");
+
+        // tsconfig.json (含 JSONC 注释与尾逗号)
+        fs::write(
+            dir.join("tsconfig.json"),
+            r#"{
+  // 路径别名配置
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"],
+    },
+  },
+}"#,
+        )
+        .unwrap();
+
+        // 基础设施配置：docker-compose.yml + prisma/schema.prisma
+        fs::write(
+            dir.join("docker-compose.yml"),
+            "services:\n  db:\n    image: postgres:16\n  cache:\n    image: redis:7-alpine\n  mq:\n    image: rabbitmq:3-management\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("prisma")).unwrap();
+        fs::write(
+            dir.join("prisma/schema.prisma"),
+            "datasource db {\n  provider = \"postgresql\"\n}\nmodel Order {\n  id Int @id\n}\n",
+        )
+        .unwrap();
+
         fs::create_dir_all(dir.join("src/pages")).unwrap();
-        fs::create_dir_all(dir.join("src/api")).unwrap();
+        fs::create_dir_all(dir.join("src/controllers")).unwrap();
         fs::create_dir_all(dir.join("src/services")).unwrap();
+        fs::create_dir_all(dir.join("src/db")).unwrap();
 
+        // React 页面 + axios 外部请求 + 别名导入
         fs::write(
-            dir.join("src/pages/Home.tsx"),
-            "// 首页工作台组件\nimport { fetchOrders } from '../api/orders';\nexport const Home = () => fetchOrders();\n",
+            dir.join("src/pages/OrderPage.tsx"),
+            "// 订单前端主页面\nimport axios from 'axios';\nimport { OrderController } from '@/controllers/orderController';\nexport function OrderPage() {\n  axios.post('https://pay.example.com/charge');\n  return <div>{OrderController.name}</div>;\n}\n",
         )
         .unwrap();
 
+        // NestJS 路由控制器 + 别名调用 Service
         fs::write(
-            dir.join("src/api/orders.ts"),
-            "import { runOrder } from '../services/orderService';\napp.get('/api/orders', () => runOrder());\nexport function fetchOrders() { return runOrder(); }\n",
+            dir.join("src/controllers/orderController.ts"),
+            "import { Controller, Post, Get } from '@nestjs/common';\nimport { createOrder } from '@/services/orderService';\n\n@Controller('orders')\nexport class OrderController {\n  /** 创建订单接口 */\n  @Post('create')\n  handleCreate() {\n    return createOrder();\n  }\n\n  @Get()\n  listAll() {\n    return [];\n  }\n}\n",
         )
         .unwrap();
 
+        // Service 层：状态枚举 + 调用仓储 + Redis 驱动
         fs::write(
             dir.join("src/services/orderService.ts"),
-            "export function runOrder() { return 'ok'; }\n",
+            "import Redis from 'ioredis';\nimport { saveOrder } from '@/db/orderRepo';\n\nexport enum OrderStatus {\n  CREATED = 'CREATED',\n  PAID = 'PAID',\n  DONE = 'DONE'\n}\n\nexport type PaymentState = 'PENDING' | 'SUCCESS' | 'FAILED';\n\nexport function createOrder() {\n  return saveOrder();\n}\n",
         )
         .unwrap();
 
-        // 创建 Python 源码：backend/routes -> backend/db
+        // DB 仓储层
+        fs::write(
+            dir.join("src/db/orderRepo.ts"),
+            "import { Pool } from 'pg';\nexport function saveOrder() { return true; }\n",
+        )
+        .unwrap();
+
+        let ir = scan_project(&dir).expect("scan ts deep ast");
+
+        // 校验基础设施节点（PostgreSQL / Redis / RabbitMQ / ExternalApi）
+        assert!(ir.summary.infrastructure.contains(&"PostgreSQL".to_string()));
+        assert!(ir.summary.infrastructure.contains(&"Redis".to_string()));
+        assert!(ir.summary.infrastructure.contains(&"RabbitMQ".to_string()));
+        assert!(ir.summary.infrastructure_node_count >= 3);
+        assert!(ir.summary.external_endpoint_count >= 1);
+
+        // 校验 NestJS 路由拼接 (`/orders/create`, `/orders`) 与 React 页面入口
+        assert!(
+            ir.entry_points
+                .iter()
+                .any(|e| e.route_or_target.as_deref() == Some("/orders/create")
+                    && e.method.as_deref() == Some("POST")),
+            "entries = {:?}",
+            ir.entry_points
+        );
+        assert!(
+            ir.entry_points
+                .iter()
+                .any(|e| e.kind == EntryPointKind::FrontendPage),
+            "entries = {:?}",
+            ir.entry_points
+        );
+
+        // 校验跨文件 Call 边（via tsconfig `@/*` 别名）
+        assert!(
+            ir.edges
+                .iter()
+                .any(|e| e.kind == EdgeKind::Call && e.label.as_deref().unwrap_or("").contains("createOrder")),
+            "edges = {:?}",
+            ir.edges
+        );
+        assert!(
+            ir.edges
+                .iter()
+                .any(|e| e.kind == EdgeKind::Call && e.label.as_deref().unwrap_or("").contains("saveOrder")),
+            "edges = {:?}",
+            ir.edges
+        );
+        // 校验数据库/缓存/外部 HTTP 连线
+        assert!(ir.edges.iter().any(|e| e.kind == EdgeKind::DataAccess));
+        assert!(ir.edges.iter().any(|e| e.kind == EdgeKind::HttpRequest));
+
+        // 校验状态枚举元数据提取（OrderStatus + PaymentState）
+        assert!(
+            ir.state_machines.iter().any(|sm| sm.name == "OrderStatus" && sm.states.len() == 3),
+            "state_machines = {:?}",
+            ir.state_machines
+        );
+        assert!(
+            ir.state_machines.iter().any(|sm| sm.name == "PaymentState" && sm.states.len() == 3),
+            "state_machines = {:?}",
+            ir.state_machines
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_project_parses_python_fastapi_flask_imports_calls_and_docstrings() {
+        let dir = create_temp_project_dir("python_deep_ast");
+
         fs::create_dir_all(dir.join("backend/routes")).unwrap();
+        fs::create_dir_all(dir.join("backend/services")).unwrap();
         fs::create_dir_all(dir.join("backend/db")).unwrap();
 
         fs::write(
             dir.join("backend/routes/orders.py"),
-            "\"\"\"订单路由接口\"\"\"\nfrom ..db import repository\n\n@app.post('/orders')\ndef create_order():\n    return repository.save()\n",
+            r#""""订单 FastAPI 路由模块"""
+from fastapi import APIRouter
+from ..services.order_service import process_order
+
+router = APIRouter(prefix="/api/v1/orders")
+
+@router.post("/submit")
+def submit_order():
+    """提交新订单"""
+    return process_order()
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            dir.join("backend/services/order_service.py"),
+            r#""""订单核心业务编排"""
+from enum import Enum
+import requests
+from ..db import repository
+
+class OrderStatus(Enum):
+    NEW = "new"
+    CONFIRMED = "confirmed"
+
+def process_order():
+    requests.post("https://notify.example.com/hook")
+    return repository.save()
+"#,
         )
         .unwrap();
 
         fs::write(
             dir.join("backend/db/repository.py"),
-            "def save():\n    return True\n",
+            "import psycopg2\n\ndef save():\n    return True\n",
         )
         .unwrap();
 
-        let ir = scan_project(&dir).expect("scan mixed ts + py project");
+        let ir = scan_project(&dir).expect("scan python deep ast");
 
-        // 校验黑名单目录全部跳过：仅解析 5 个有效文件
-        assert_eq!(ir.summary.analyzed_files, 5);
-        assert_eq!(ir.nodes.len(), 5);
-        assert!(ir
-            .nodes
+        // 校验 FastAPI prefix 拼接 + 函数 Docstring 标题
+        let submit_ep = ir
+            .entry_points
             .iter()
-            .all(|n| !n.relative_path.as_deref().unwrap_or("").contains("node_modules")));
-        assert!(ir
-            .nodes
-            .iter()
-            .all(|n| !n.relative_path.as_deref().unwrap_or("").contains("dist/")));
-        assert!(ir
-            .nodes
-            .iter()
-            .all(|n| !n.relative_path.as_deref().unwrap_or("").contains("target/")));
+            .find(|e| e.route_or_target.as_deref() == Some("/api/v1/orders/submit"))
+            .expect("expected prefixed FastAPI route");
+        assert_eq!(submit_ep.method.as_deref(), Some("POST"));
+        assert!(submit_ep.name.contains("提交新订单"));
 
-        // 校验 TS 与 Python 的 import 边提取
-        // Home.tsx -> api/orders.ts -> services/orderService.ts (2 条)
-        // backend/routes/orders.py -> backend/db/repository.py (1 条)
-        assert_eq!(ir.edges.len(), 3, "edges = {:?}", ir.edges);
-
-        // 校验 4 层归类
-        let find_node = |suffix: &str| {
-            ir.nodes
+        // 校验跨文件 Call 边（routes -> services -> db）
+        assert!(
+            ir.edges
                 .iter()
-                .find(|n| n.relative_path.as_deref().unwrap_or("").ends_with(suffix))
-                .expect("expected node")
-        };
-        assert_eq!(find_node("Home.tsx").layer, LayerKind::Presentation);
-        assert_eq!(find_node("api/orders.ts").layer, LayerKind::Interface);
-        assert_eq!(find_node("orderService.ts").layer, LayerKind::Business);
-        assert_eq!(find_node("repository.py").layer, LayerKind::Infrastructure);
-
-        // 校验路由入口信号提取（Express app.get + Python @app.post）
-        assert_eq!(ir.entry_points.len(), 2, "entries = {:?}", ir.entry_points);
+                .any(|e| e.kind == EdgeKind::Call && e.label.as_deref().unwrap_or("").contains("process_order")),
+            "edges = {:?}",
+            ir.edges
+        );
+        assert!(
+            ir.edges
+                .iter()
+                .any(|e| e.kind == EdgeKind::Call && e.label.as_deref().unwrap_or("").contains("repository.save")),
+            "edges = {:?}",
+            ir.edges
+        );
+        assert!(ir.state_machines.iter().any(|s| s.name == "OrderStatus"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_project_gracefully_degrades_unknown_languages_without_empty_graph() {
+        let dir = create_temp_project_dir("degraded_multi_lang");
+
+        fs::write(dir.join("go.mod"), "module example.com/shop\nrequire github.com/gin-gonic/gin v1.9.1\n").unwrap();
+        fs::create_dir_all(dir.join("cmd/server")).unwrap();
+        fs::create_dir_all(dir.join("internal/order")).unwrap();
+        fs::create_dir_all(dir.join("crates/engine/src")).unwrap();
+
+        fs::write(
+            dir.join("cmd/server/main.go"),
+            "package main\nimport (\n  \"example.com/shop/internal/order\"\n)\nfunc main() {\n  r.GET(\"/health\", handler)\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("internal/order/service.go"),
+            "package order\n// redis client\nfunc Create() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("crates/engine/src/lib.rs"),
+            "pub fn run_engine() -> bool { true }\n",
+        )
+        .unwrap();
+
+        let ir = scan_project(&dir).expect("scan degraded languages");
+        assert!(ir.nodes.len() >= 3, "nodes = {:?}", ir.nodes);
+        assert!(!ir.summary.degraded_languages.is_empty());
+        assert!(ir
+            .summary
+            .degraded_languages
+            .iter()
+            .any(|d| d.language == "Go" && d.message.contains("通用目录结构")));
+        assert!(ir
+            .summary
+            .degraded_languages
+            .iter()
+            .any(|d| d.language == "Rust"));
+        assert!(ir
+            .entry_points
+            .iter()
+            .any(|e| e.route_or_target.as_deref() == Some("/health")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discovery_handles_monorepo_duplicates_cancellation_and_junction_dedup() {
+        let root = create_temp_project_dir("discovery_suite");
+
+        // 1. 普通独立项目（非 Monorepo，不应继续向下挖子目录）
+        let app_a = root.join("app-a");
+        fs::create_dir_all(app_a.join(".git")).unwrap();
+        fs::write(app_a.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            app_a.join(".git/config"),
+            "[remote \"origin\"]\n\turl = https://github.com/acme/shared-repo.git\n",
+        )
+        .unwrap();
+        fs::write(app_a.join("package.json"), "{\"dependencies\":{\"react\":\"^19.0.0\"}}").unwrap();
+        fs::create_dir_all(app_a.join("src")).unwrap();
+        fs::write(app_a.join("src/index.tsx"), "export const App = () => null;\n").unwrap();
+        // 内部嵌套子目录含 package.json，但 app-a 不是 Monorepo，不应单独扫出
+        fs::create_dir_all(app_a.join("examples/sub")).unwrap();
+        fs::write(app_a.join("examples/sub/package.json"), "{}").unwrap();
+
+        // 2. 同源多副本（相同 git remote URL，不同目录与分支）
+        let app_a_copy = root.join("worktrees/app-a-hotfix");
+        fs::create_dir_all(app_a_copy.join(".git")).unwrap();
+        fs::write(app_a_copy.join(".git/HEAD"), "ref: refs/heads/hotfix/pay\n").unwrap();
+        fs::write(
+            app_a_copy.join(".git/config"),
+            "[remote \"origin\"]\n\turl = https://github.com/acme/shared-repo.git\n",
+        )
+        .unwrap();
+        fs::write(app_a_copy.join("package.json"), "{}").unwrap();
+
+        // 3. Monorepo 根 + 子包（白名单生效，继续发现 packages/*）
+        let mono = root.join("mono-suite");
+        fs::create_dir_all(mono.join("packages/web")).unwrap();
+        fs::create_dir_all(mono.join("packages/api")).unwrap();
+        fs::write(mono.join("pnpm-workspace.yaml"), "packages:\n  - packages/*\n").unwrap();
+        fs::write(mono.join("package.json"), "{\"workspaces\":[\"packages/*\"]}").unwrap();
+        fs::write(mono.join("packages/web/package.json"), "{\"dependencies\":{\"vue\":\"^3.4.0\"}}").unwrap();
+        fs::write(mono.join("packages/api/pyproject.toml"), "[project]\ndependencies = [\"fastapi\"]\n").unwrap();
+
+        // 4. 在 Windows 上创建 Directory Junction 指向 app-a，验证 Canonical Path 去重
+        #[cfg(windows)]
+        {
+            let junction_path = root.join("z-junction-to-app-a");
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &junction_path.to_string_lossy(),
+                    &app_a.to_string_lossy(),
+                ])
+                .output();
+            if let Ok(out) = status {
+                assert!(out.status.success(), "mklink /J failed: {:?}", out);
+            }
+        }
+
+        let res = discover_projects(&root, &DiscoveryOptions { max_depth: 3 }, None)
+            .expect("discover projects");
+
+        let rels: Vec<&str> = res.projects.iter().map(|p| p.relative_path.as_str()).collect();
+        assert!(rels.contains(&"app-a"), "rels = {rels:?}");
+        assert!(!rels.contains(&"app-a/examples/sub"), "non-monorepo child should not be scanned");
+        assert!(rels.contains(&"worktrees/app-a-hotfix"), "rels = {rels:?}");
+        assert!(rels.contains(&"mono-suite"), "rels = {rels:?}");
+        assert!(rels.contains(&"mono-suite/packages/web"), "rels = {rels:?}");
+        assert!(rels.contains(&"mono-suite/packages/api"), "rels = {rels:?}");
+
+        // 验证同源多副本标记与分支提取
+        let orig = res.projects.iter().find(|p| p.relative_path == "app-a").unwrap();
+        let copy = res
+            .projects
+            .iter()
+            .find(|p| p.relative_path == "worktrees/app-a-hotfix")
+            .unwrap();
+        assert!(orig.is_duplicate_copy);
+        assert!(copy.is_duplicate_copy);
+        assert_eq!(orig.git_branch.as_deref(), Some("main"));
+        assert_eq!(copy.git_branch.as_deref(), Some("hotfix/pay"));
+
+        // 验证 Monorepo 标记
+        let mono_proj = res.projects.iter().find(|p| p.relative_path == "mono-suite").unwrap();
+        let mono_web = res
+            .projects
+            .iter()
+            .find(|p| p.relative_path == "mono-suite/packages/web")
+            .unwrap();
+        assert!(mono_proj.is_monorepo);
+        assert!(mono_web.is_monorepo_child);
+
+        #[cfg(windows)]
+        {
+            assert!(
+                res.deduplicated_junctions >= 1,
+                "expected Windows Junction deduplication >= 1"
+            );
+            assert!(
+                !rels.contains(&"z-junction-to-app-a"),
+                "junction duplicate should be deduplicated"
+            );
+        }
+
+        // 验证取消标志生效
+        let cancel = Arc::new(AtomicBool::new(true));
+        let cancelled_res =
+            discover_projects(&root, &DiscoveryOptions { max_depth: 3 }, Some(cancel))
+                .expect("cancelled discovery");
+        assert!(cancelled_res.cancelled);
+
+        // 清理（Windows 下先移除 junction 再删目录）
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_dir(root.join("z-junction-to-app-a"));
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discovery_50_projects_under_2_seconds() {
+        let root = create_temp_project_dir("perf_50_projects");
+        for i in 0..55 {
+            let proj = root.join(format!("svc-{i:02}"));
+            fs::create_dir_all(proj.join("src")).unwrap();
+            fs::write(
+                proj.join("package.json"),
+                "{\"dependencies\":{\"react\":\"^19.0.0\",\"express\":\"^4.19.0\"}}",
+            )
+            .unwrap();
+            for j in 0..6 {
+                fs::write(
+                    proj.join(format!("src/file_{j}.ts")),
+                    "export const ok = true;\n",
+                )
+                .unwrap();
+            }
+        }
+
+        let res = discover_projects(&root, &DiscoveryOptions { max_depth: 3 }, None)
+            .expect("discover 55 projects");
+        assert_eq!(res.projects.len(), 55);
+        assert!(
+            res.elapsed_ms < 2000,
+            "55 projects discovery took {}ms (target < 2000ms)",
+            res.elapsed_ms
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn compact_graph_converges_large_project_to_at_most_20_nodes() {
+        let dir = create_temp_project_dir("compact_convergence");
+        // 创建 25 个二级模块目录、每目录 2 个文件（共 50 个详细节点）
+        for i in 0..25 {
+            let sub = dir.join(format!("src/modules/mod_{i:02}"));
+            fs::create_dir_all(&sub).unwrap();
+            fs::write(
+                sub.join("service.ts"),
+                format!("export function run_{i}() {{ return {i}; }}\n"),
+            )
+            .unwrap();
+            fs::write(
+                sub.join("helper.ts"),
+                format!("import {{ run_{i} }} from './service';\nexport const h = run_{i}();\n"),
+            )
+            .unwrap();
+        }
+
+        let ir = scan_project(&dir).expect("scan 50 files");
+        assert_eq!(ir.nodes.len(), 50);
+        let compact = ir.compact_graph.expect("compact graph should exist");
+        assert!(
+            compact.nodes.len() <= 20,
+            "compact view must converge to <= 20 nodes, got {}",
+            compact.nodes.len()
+        );
+        assert!(compact.aggregation_note.is_some());
+        assert_eq!(ir.summary.hotspot_directories.len(), 5);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_e_code_parent_discovery_performance_check() {
+        let e_code = Path::new(r"E:\code");
+        if !e_code.is_dir() {
+            return;
+        }
+        let res = discover_projects(e_code, &DiscoveryOptions { max_depth: 3 }, None)
+            .expect("discover E:\\code");
+        println!(
+            "[E:\\code 实测] discovered={} projects, deduplicated_junctions={}, elapsed={}ms, warnings={}",
+            res.projects.len(),
+            res.deduplicated_junctions,
+            res.elapsed_ms,
+            res.warnings.len()
+        );
+        assert!(
+            res.elapsed_ms < 2000,
+            "E:\\code discovery took {}ms (target < 2000ms)",
+            res.elapsed_ms
+        );
     }
 }

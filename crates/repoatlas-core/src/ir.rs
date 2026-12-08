@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Graph IR 架构版本，便于前后端与离线导出协议演进。
-pub const GRAPH_IR_SCHEMA_VERSION: &str = "1.0.0";
+pub const GRAPH_IR_SCHEMA_VERSION: &str = "1.1.0";
 
 /// 统一图谱中间模型（Project Graph IR），完全与具体源语言及桌面端框架解耦。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -14,12 +14,50 @@ pub struct ProjectGraphIR {
     pub generated_at: String,
     pub summary: ProjectSummary,
     pub layers: Vec<ArchitectureLayer>,
+    /// 工程详细图谱节点（文件/模块级 + 基础设施节点）。
     pub nodes: Vec<GraphNode>,
+    /// 工程详细图谱有向边。
     pub edges: Vec<GraphEdge>,
+    /// 汇报精简视图（按二级业务目录聚合收敛为 8~20 核心节点；若项目本身精简可为 None 或同构）。
+    #[serde(default)]
+    pub compact_graph: Option<CompactGraphView>,
     pub entry_points: Vec<EntryPoint>,
-    /// V1.5 业务状态流转图预留扩展位
+    /// V1.5 业务状态流转图预留扩展位（M1 提取状态枚举与联合类型元数据）。
     pub state_machines: Vec<StateMachine>,
     pub warnings: Vec<String>,
+}
+
+/// 汇报精简视图（遵循 PRD 1.4 防“毛线球”与 F3.2 8~20 节点约束）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactGraphView {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+    /// 当二级目录聚合后仍超过 40 个模块而自动按一级目录收敛时为 true。
+    #[serde(default)]
+    pub collapsed_to_top_level: bool,
+    /// 面向汇报用户的可读收敛说明。
+    #[serde(default)]
+    pub aggregation_note: Option<String>,
+}
+
+/// 超大目录热点统计项（PRD F3.1）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryHotspot {
+    pub relative_path: String,
+    pub file_count: usize,
+    pub line_count: usize,
+}
+
+/// 未知或未启用深度 AST 解析语言的降级提示项（PRD F2.3）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DegradedLanguageNotice {
+    pub language: String,
+    pub extensions: Vec<String>,
+    pub file_count: usize,
+    pub message: String,
 }
 
 /// 项目静态分析概览摘要。
@@ -27,6 +65,8 @@ pub struct ProjectGraphIR {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectSummary {
     pub total_files: usize,
+    #[serde(default)]
+    pub total_directories: usize,
     pub analyzed_files: usize,
     pub ignored_files: usize,
     pub total_lines: usize,
@@ -34,6 +74,18 @@ pub struct ProjectSummary {
     pub frameworks: Vec<String>,
     pub infrastructure: Vec<String>,
     pub circular_dependency_count: usize,
+    #[serde(default)]
+    pub isolated_module_count: usize,
+    #[serde(default)]
+    pub hotspot_directories: Vec<DirectoryHotspot>,
+    #[serde(default)]
+    pub entry_point_count: usize,
+    #[serde(default)]
+    pub infrastructure_node_count: usize,
+    #[serde(default)]
+    pub external_endpoint_count: usize,
+    #[serde(default)]
+    pub degraded_languages: Vec<DegradedLanguageNotice>,
 }
 
 /// 语言文件与代码行统计。
@@ -147,6 +199,16 @@ pub enum NodeKind {
     External,
 }
 
+impl NodeKind {
+    /// 是否属于外部中间件/数据存储/外部服务节点（供前端「显示外部中间件」开关过滤）。
+    pub fn is_external_middleware(self) -> bool {
+        matches!(
+            self,
+            NodeKind::Database | NodeKind::Cache | NodeKind::Queue | NodeKind::External
+        )
+    }
+}
+
 /// 图谱节点，ID 严格遵循基于 `projectHash + relativePath + symbolQualifiedName` 的稳定语义 ID。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -167,7 +229,7 @@ pub struct GraphNode {
 }
 
 /// 依赖边语义类型。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub enum EdgeKind {
     Import,
@@ -227,7 +289,7 @@ pub struct EntryPoint {
     pub location: SourceLocation,
 }
 
-/// V1.5 预留：业务状态机模型。
+/// V1.5 预留：业务状态机模型（M1 负责提取状态枚举与联合类型元数据）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StateMachine {
@@ -256,4 +318,51 @@ pub struct SourceLocation {
     pub start_line: usize,
     pub end_line: usize,
     pub symbol_name: Option<String>,
+}
+
+/// 发现台：单个项目的语言占比项（浅层文件计数，不运行 AST）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LanguageShare {
+    pub language: String,
+    pub file_count: usize,
+    pub percentage: u8,
+}
+
+/// 发现台：单项目资产元数据卡片（PRD F1.1 / F1.2 / F1.4）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredProject {
+    pub id: String,
+    pub name: String,
+    pub root_path: String,
+    pub canonical_path: String,
+    pub relative_path: String,
+    pub markers: Vec<String>,
+    pub is_monorepo: bool,
+    pub is_monorepo_child: bool,
+    pub git_branch: Option<String>,
+    pub git_remote_url: Option<String>,
+    pub is_duplicate_copy: bool,
+    pub duplicate_group_key: Option<String>,
+    pub file_count: usize,
+    pub languages: Vec<LanguageShare>,
+    pub frameworks: Vec<String>,
+    pub infrastructure: Vec<String>,
+    #[serde(default)]
+    pub has_cache: bool,
+    #[serde(default)]
+    pub last_analyzed_at: Option<String>,
+}
+
+/// 发现台：父目录批量扫描返回结果。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveryResult {
+    pub parent_path: String,
+    pub projects: Vec<DiscoveredProject>,
+    pub elapsed_ms: u64,
+    pub deduplicated_junctions: usize,
+    pub cancelled: bool,
+    pub warnings: Vec<String>,
 }

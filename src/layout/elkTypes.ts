@@ -6,6 +6,7 @@ export interface LayoutRequest {
   requestId: number;
   direction: LayoutDirection;
   hideUtilities: boolean;
+  showMiddleware?: boolean;
   layers: Array<{
     id: string;
     kind: LayerKind;
@@ -89,6 +90,7 @@ export interface GraphLayoutResult {
   nodes: PositionedNode[];
   edges: PositionedEdge[];
   hiddenUtilityCount: number;
+  hiddenMiddlewareCount?: number;
 }
 
 export interface LayoutWorkerResponse {

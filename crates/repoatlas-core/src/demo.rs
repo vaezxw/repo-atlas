@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use crate::ir::{
-    ArchitectureLayer, EdgeKind, EntryPoint, EntryPointKind, GraphEdge, GraphNode, LanguageStat,
-    LayerKind, NodeKind, ProjectGraphIR, ProjectSummary, SourceLocation, StateMachine,
-    StateTransition, GRAPH_IR_SCHEMA_VERSION,
+    ArchitectureLayer, DirectoryHotspot, EdgeKind, EntryPoint, EntryPointKind, GraphEdge,
+    GraphNode, LanguageStat, LayerKind, NodeKind, ProjectGraphIR, ProjectSummary, SourceLocation,
+    StateMachine, StateTransition, GRAPH_IR_SCHEMA_VERSION,
 };
 use crate::stable_id::{compute_project_hash, stable_edge_id, stable_entry_id, stable_node_id};
 
@@ -297,6 +297,7 @@ pub fn build_demo_graph_ir() -> ProjectGraphIR {
         generated_at: "2026-12-08T16:00:00+08:00".to_string(),
         summary: ProjectSummary {
             total_files: 112,
+            total_directories: 24,
             analyzed_files: 85,
             ignored_files: 27,
             total_lines: 11430,
@@ -329,6 +330,38 @@ pub fn build_demo_graph_ir() -> ProjectGraphIR {
                 "Docker".to_string(),
             ],
             circular_dependency_count: 2,
+            isolated_module_count: 0,
+            hotspot_directories: vec![
+                DirectoryHotspot {
+                    relative_path: "services/core/order".to_string(),
+                    file_count: 14,
+                    line_count: 2890,
+                },
+                DirectoryHotspot {
+                    relative_path: "apps/web/src/pages".to_string(),
+                    file_count: 18,
+                    line_count: 2460,
+                },
+                DirectoryHotspot {
+                    relative_path: "services/gateway/src/routes".to_string(),
+                    file_count: 16,
+                    line_count: 2160,
+                },
+                DirectoryHotspot {
+                    relative_path: "services/core/inventory".to_string(),
+                    file_count: 8,
+                    line_count: 1420,
+                },
+                DirectoryHotspot {
+                    relative_path: "apps/admin/src/views".to_string(),
+                    file_count: 9,
+                    line_count: 1180,
+                },
+            ],
+            entry_point_count: entry_points.len(),
+            infrastructure_node_count: 2,
+            external_endpoint_count: 1,
+            degraded_languages: vec![],
         },
         layers: ArchitectureLayer::defaults(),
         nodes: vec![
@@ -344,6 +377,7 @@ pub fn build_demo_graph_ir() -> ProjectGraphIR {
             n_redis,
         ],
         edges,
+        compact_graph: None,
         entry_points,
         state_machines,
         warnings: vec![],

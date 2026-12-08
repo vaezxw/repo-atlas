@@ -1,194 +1,838 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  Cpu,
+  CheckCircle2,
+  Copy,
+  FolderGit2,
   FolderOpen,
   FolderSearch,
+  GitBranch,
   Layers,
+  LayoutGrid,
+  List,
+  Loader2,
   Play,
+  Search,
   ShieldCheck,
   Sparkles,
+  Square,
+  Upload,
 } from "lucide-react";
 import { GRAPH_THEMES, type ThemeId } from "../themes/tokens";
-import type { EngineInfo } from "../types/graphIr";
+import type {
+  DiscoveredProject,
+  DiscoveryResult,
+  EngineInfo,
+} from "../types/graphIr";
+import {
+  collectLanguageFacets,
+  filterDiscoveredProjects,
+  getLanguageColor,
+} from "../utils/discoveryFilter";
 
 interface ProjectDiscoveryViewProps {
   themeId: ThemeId;
   engineInfo: EngineInfo | null;
-  scanning: boolean;
-  errorMessage: string | null;
   isDesktop: boolean;
-  onScanPath: (path: string) => void;
-  onPickFolder: () => void;
+  scanningProjectPath: string | null;
+  discovering: boolean;
+  discoveryResult: DiscoveryResult | null;
+  inspectedProject: DiscoveredProject | null;
+  maxDepth: number;
+  errorMessage: string | null;
+  onChangeMaxDepth: (depth: number) => void;
+  onInspectSinglePath: (path: string) => void;
+  onPickSingleProject: () => void;
+  onDiscoverParent: (parentPath: string, depth: number) => void;
+  onPickParentFolder: () => void;
+  onStopDiscovery: () => void;
+  onAnalyzeProject: (rootPath: string) => void;
   onOpenDemo: () => void;
 }
 
 export function ProjectDiscoveryView({
   themeId,
   engineInfo,
-  scanning,
-  errorMessage,
   isDesktop,
-  onScanPath,
-  onPickFolder,
+  scanningProjectPath,
+  discovering,
+  discoveryResult,
+  inspectedProject,
+  maxDepth,
+  errorMessage,
+  onChangeMaxDepth,
+  onInspectSinglePath,
+  onPickSingleProject,
+  onDiscoverParent,
+  onPickParentFolder,
+  onStopDiscovery,
+  onAnalyzeProject,
   onOpenDemo,
 }: ProjectDiscoveryViewProps) {
   const theme = GRAPH_THEMES[themeId];
-  const [pathInput, setPathInput] = useState("");
+  const [singlePathInput, setSinglePathInput] = useState("");
+  const [parentPathInput, setParentPathInput] = useState(
+    discoveryResult?.parentPath ?? ""
+  );
+  const [selectedLanguage, setSelectedLanguage] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [layoutView, setLayoutView] = useState<"grid" | "list">("grid");
+  const [dragActive, setDragActive] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (discoveryResult?.parentPath) {
+      setParentPathInput(discoveryResult.parentPath);
+    }
+  }, [discoveryResult?.parentPath]);
+
+  // Tauri 桌面端监听原生文件/文件夹拖拽事件（F1.1）
+  useEffect(() => {
+    if (!isDesktop) return;
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+
+    void import("@tauri-apps/api/webview")
+      .then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent((event) => {
+          if (event.payload.type === "over") {
+            setDragActive(true);
+          } else if (event.payload.type === "leave") {
+            setDragActive(false);
+          } else if (event.payload.type === "drop") {
+            setDragActive(false);
+            const firstPath = event.payload.paths?.[0];
+            if (firstPath) {
+              setSinglePathInput(firstPath);
+              onInspectSinglePath(firstPath);
+            }
+          }
+        })
+      )
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // 非桌面或 webview 拖拽不可用时静默忽略
+      });
+
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [isDesktop, onInspectSinglePath]);
+
+  const allProjects = useMemo(() => {
+    const list: DiscoveredProject[] = [];
+    if (inspectedProject) {
+      list.push(inspectedProject);
+    }
+    if (discoveryResult) {
+      for (const p of discoveryResult.projects) {
+        if (!inspectedProject || p.id !== inspectedProject.id) {
+          list.push(p);
+        }
+      }
+    }
+    return list;
+  }, [inspectedProject, discoveryResult]);
+
+  const languageFacets = useMemo(
+    () => collectLanguageFacets(allProjects),
+    [allProjects]
+  );
+
+  const filteredProjects = useMemo(
+    () =>
+      filterDiscoveredProjects(allProjects, selectedLanguage, searchQuery),
+    [allProjects, selectedLanguage, searchQuery]
+  );
+
+  const handleSingleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (pathInput.trim()) {
-      onScanPath(pathInput.trim());
+    if (singlePathInput.trim()) {
+      onInspectSinglePath(singlePathInput.trim());
+    }
+  };
+
+  const handleBatchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (parentPathInput.trim() || !isDesktop) {
+      onDiscoverParent(parentPathInput.trim() || "E:\\code", maxDepth);
     }
   };
 
   return (
     <div
-      className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10"
+      className="flex-1 overflow-y-auto px-6 py-6"
       style={{
         backgroundColor: theme.ui.pageBg,
         color: theme.ui.textPrimary,
       }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragActive(true);
+      }}
+      onDragLeave={() => setDragActive(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragActive(false);
+        if (!isDesktop) {
+          const item = e.dataTransfer?.files?.[0];
+          if (item?.name) {
+            setSinglePathInput(item.name);
+            onInspectSinglePath(item.name);
+          }
+        }
+      }}
     >
-      <div className="w-full max-w-3xl space-y-6">
-        {/* 居中导入与扫描主卡片 */}
-        <div
-          className="rounded-2xl border-2 border-dashed p-8 text-center transition"
-          style={{
-            backgroundColor: theme.ui.surfaceBg,
-            borderColor: theme.ui.border,
-          }}
-        >
+      <div className="mx-auto max-w-6xl space-y-6">
+        {/* 顶部双入口：F1.1 单项目导入/拖放 + F1.2 父目录批量发现 */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {/* 单项目导入与拖放区 */}
           <div
-            className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl"
+            className="flex flex-col justify-between rounded-2xl border-2 border-dashed p-5 transition"
             style={{
-              backgroundColor: theme.ui.surfaceMuted,
-              color: theme.layers.presentation.accent,
+              backgroundColor: theme.ui.surfaceBg,
+              borderColor: dragActive
+                ? theme.layers.presentation.accent
+                : theme.ui.border,
             }}
           >
-            <FolderSearch className="h-6 w-6" />
-          </div>
-          <h1 className="text-xl font-bold tracking-tight">
-            导入本地代码仓库，秒级生成汇报级分层架构图
-          </h1>
-          <p
-            className="mx-auto mt-2 max-w-xl text-sm"
-            style={{ color: theme.ui.textSecondary }}
-          >
-            100% 离线静态分析（Tree-sitter AST + ELKjs Web Worker + 纯矢量 SVG
-            渲染内核），不上传任何源码、不写入脏文件、导出即上台面。
-          </p>
-
-          <form
-            onSubmit={handleSubmit}
-            className="mx-auto mt-6 flex max-w-xl items-center gap-2"
-          >
-            <input
-              type="text"
-              value={pathInput}
-              onChange={(e) => setPathInput(e.target.value)}
-              placeholder="输入本地项目路径，例如 E:\projects\my-service"
-              className="flex-1 rounded-xl border px-3.5 py-2.5 text-sm outline-none transition"
-              style={{
-                backgroundColor: theme.ui.pageBg,
-                borderColor: theme.ui.border,
-                color: theme.ui.textPrimary,
-              }}
-            />
-            <button
-              type="submit"
-              disabled={scanning || !pathInput.trim()}
-              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold transition hover:opacity-90 disabled:opacity-50"
-              style={{
-                backgroundColor: theme.ui.accentBg,
-                color: theme.ui.accentText,
-              }}
-            >
-              <Play className="h-4 w-4" />
-              {scanning ? "扫描中..." : "扫描目录"}
-            </button>
-          </form>
-
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              disabled={scanning}
-              onClick={onPickFolder}
-              className="inline-flex items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-semibold transition hover:opacity-85"
-              style={{
-                borderColor: theme.ui.border,
-                backgroundColor: theme.ui.surfaceMuted,
-                color: theme.ui.textPrimary,
-              }}
-            >
-              <FolderOpen className="h-3.5 w-3.5" />
-              {isDesktop ? "选择本地文件夹..." : "桌面端原生目录选择"}
-            </button>
-            <button
-              type="button"
-              onClick={onOpenDemo}
-              className="inline-flex items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-semibold transition hover:opacity-85"
-              style={{
-                borderColor: theme.layers.presentation.accent,
-                color: theme.layers.presentation.accent,
-                backgroundColor: theme.ui.surfaceBg,
-              }}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              打开演示架构工作台（order-platform-demo）
-            </button>
-          </div>
-
-          {errorMessage && (
-            <div className="mx-auto mt-4 max-w-xl rounded-xl border border-red-300 bg-red-50 px-4 py-2.5 text-left text-xs text-red-700">
-              {errorMessage}
-            </div>
-          )}
-        </div>
-
-        {/* 能力卡片 */}
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          {[
-            {
-              Icon: ShieldCheck,
-              title: "零 AI 纯离线内核",
-              desc: `分析内核 ${engineInfo?.name ?? "repoatlas-core"} v${engineInfo?.version ?? "0.1.0"}，基于稳定语义 ID 保证重扫不丢改名。`,
-            },
-            {
-              Icon: Cpu,
-              title: "TS/JS & Python AST",
-              desc: "自动跳过 .git / node_modules / dist / target，精准提取跨模块 import 依赖与路由入口。",
-            },
-            {
-              Icon: Layers,
-              title: "纯矢量 SVG 导出闭环",
-              desc: "ELKjs Web Worker 自动分层排版，零 foreignObject 统一驱动 SVG / 2x PNG / 离线 HTML。",
-            },
-          ].map(({ Icon, title, desc }) => (
-            <div
-              key={title}
-              className="rounded-xl border p-4"
-              style={{
-                backgroundColor: theme.ui.surfaceBg,
-                borderColor: theme.ui.border,
-              }}
-            >
-              <div className="mb-2 flex items-center gap-2 text-sm font-semibold">
-                <Icon
-                  className="h-4 w-4"
-                  style={{ color: theme.layers.presentation.accent }}
-                />
-                {title}
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold">
+                  <Upload
+                    className="h-4 w-4"
+                    style={{ color: theme.layers.presentation.accent }}
+                  />
+                  单项目直接导入 / 拖拽文件夹
+                </div>
+                <span
+                  className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: theme.ui.surfaceMuted,
+                    color: theme.ui.textSecondary,
+                  }}
+                >
+                  F1.1 秒级识别
+                </span>
               </div>
               <p
-                className="text-xs leading-relaxed"
+                className="mt-1.5 text-xs leading-relaxed"
                 style={{ color: theme.ui.textSecondary }}
               >
-                {desc}
+                {dragActive
+                  ? "松开鼠标即可识别该项目技术栈摘要（绝不写入 .repoatlas 脏文件）"
+                  : "拖入本地项目文件夹，或选择单个仓库目录识别语言、框架与中间件并生成架构汇报。"}
               </p>
+
+              <form
+                onSubmit={handleSingleSubmit}
+                className="mt-4 flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={singlePathInput}
+                  onChange={(e) => setSinglePathInput(e.target.value)}
+                  placeholder="输入单项目目录，例如 E:\repo-atlas"
+                  className="min-w-0 flex-1 rounded-xl border px-3 py-2 text-xs outline-none transition"
+                  style={{
+                    backgroundColor: theme.ui.pageBg,
+                    borderColor: theme.ui.border,
+                    color: theme.ui.textPrimary,
+                  }}
+                />
+                <button
+                  type="submit"
+                  disabled={!singlePathInput.trim() || Boolean(scanningProjectPath)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition hover:opacity-90 disabled:opacity-50"
+                  style={{
+                    backgroundColor: theme.ui.accentBg,
+                    color: theme.ui.accentText,
+                  }}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  识别项目
+                </button>
+              </form>
             </div>
-          ))}
+
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={Boolean(scanningProjectPath)}
+                onClick={onPickSingleProject}
+                className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:opacity-85"
+                style={{
+                  borderColor: theme.ui.border,
+                  backgroundColor: theme.ui.surfaceMuted,
+                  color: theme.ui.textPrimary,
+                }}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                {isDesktop ? "选择项目文件夹..." : "选择文件夹（桌面端原生）"}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenDemo}
+                className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:opacity-85"
+                style={{
+                  borderColor: theme.layers.presentation.accent,
+                  color: theme.layers.presentation.accent,
+                  backgroundColor: theme.ui.surfaceBg,
+                }}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                演示工作台 (order-platform)
+              </button>
+            </div>
+          </div>
+
+          {/* 父目录批量发现面板 */}
+          <div
+            className="flex flex-col justify-between rounded-2xl border p-5"
+            style={{
+              backgroundColor: theme.ui.surfaceBg,
+              borderColor: theme.ui.border,
+            }}
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold">
+                  <FolderSearch
+                    className="h-4 w-4"
+                    style={{ color: theme.layers.interface.accent }}
+                  />
+                  父目录批量扫描发现
+                </div>
+                <span
+                  className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: theme.ui.surfaceMuted,
+                    color: theme.ui.textSecondary,
+                  }}
+                >
+                  F1.2 并发浅扫 · Monorepo &amp; Junction 去重
+                </span>
+              </div>
+              <p
+                className="mt-1.5 text-xs leading-relaxed"
+                style={{ color: theme.ui.textSecondary }}
+              >
+                选择一个代码总目录（如{" "}
+                <code className="font-mono">E:\code</code>
+                ），毫秒级并发盘点所有子项目技术栈与多副本来源，发现阶段不触发全量 AST。
+              </p>
+
+              <form
+                onSubmit={handleBatchSubmit}
+                className="mt-4 flex flex-wrap items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={parentPathInput}
+                  onChange={(e) => setParentPathInput(e.target.value)}
+                  placeholder="输入父目录路径，例如 E:\code"
+                  className="min-w-[180px] flex-1 rounded-xl border px-3 py-2 text-xs outline-none transition"
+                  style={{
+                    backgroundColor: theme.ui.pageBg,
+                    borderColor: theme.ui.border,
+                    color: theme.ui.textPrimary,
+                  }}
+                />
+                <label
+                  className="inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs"
+                  style={{
+                    borderColor: theme.ui.border,
+                    backgroundColor: theme.ui.pageBg,
+                    color: theme.ui.textSecondary,
+                  }}
+                  title="最大递归发现深度（1~5 层，默认 3 层）"
+                >
+                  <span>深度</span>
+                  <select
+                    value={maxDepth}
+                    onChange={(e) => onChangeMaxDepth(Number(e.target.value))}
+                    disabled={discovering}
+                    className="bg-transparent font-semibold outline-none"
+                    style={{ color: theme.ui.textPrimary }}
+                  >
+                    {[1, 2, 3, 4, 5].map((d) => (
+                      <option key={d} value={d}>
+                        {d} 层
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {discovering ? (
+                  <button
+                    type="button"
+                    onClick={onStopDiscovery}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-red-700"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                    停止扫描
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition hover:opacity-90"
+                    style={{
+                      backgroundColor: theme.ui.accentBg,
+                      color: theme.ui.accentText,
+                    }}
+                  >
+                    <FolderSearch className="h-3.5 w-3.5" />
+                    {isDesktop ? "扫描父目录" : "加载示例盘点"}
+                  </button>
+                )}
+              </form>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={discovering}
+                onClick={onPickParentFolder}
+                className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:opacity-85"
+                style={{
+                  borderColor: theme.ui.border,
+                  backgroundColor: theme.ui.surfaceMuted,
+                  color: theme.ui.textPrimary,
+                }}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                {isDesktop ? "选择父目录并扫描..." : "浏览父目录（桌面端）"}
+              </button>
+
+              {discoveryResult && (
+                <div
+                  className="flex flex-wrap items-center gap-2 text-[11px]"
+                  style={{ color: theme.ui.textSecondary }}
+                >
+                  <span>
+                    耗时 <strong>{discoveryResult.elapsedMs} ms</strong>
+                  </span>
+                  {discoveryResult.deduplicatedJunctions > 0 && (
+                    <span>
+                      · 已去重{" "}
+                      <strong>{discoveryResult.deduplicatedJunctions}</strong>{" "}
+                      个联接目录
+                    </span>
+                  )}
+                  {discoveryResult.cancelled && (
+                    <span className="font-semibold text-amber-600">
+                      · 已手动停止
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
+
+        {/* 错误提示条 */}
+        {errorMessage && (
+          <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-2.5 text-xs text-red-700">
+            {errorMessage}
+          </div>
+        )}
+
+        {/* 已发现项目工作区（PRD 4.1 顶部统计筛选条 + 资产卡片/列表） */}
+        {allProjects.length > 0 ? (
+          <section className="space-y-4">
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5"
+              style={{
+                backgroundColor: theme.ui.surfaceBg,
+                borderColor: theme.ui.border,
+              }}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold">
+                  共发现 {allProjects.length} 个项目
+                  {filteredProjects.length !== allProjects.length &&
+                    `（筛选后 ${filteredProjects.length}）`}
+                </span>
+                <div
+                  className="h-4 w-px"
+                  style={{ backgroundColor: theme.ui.border }}
+                />
+                {/* 语言筛选胶囊 */}
+                <button
+                  type="button"
+                  onClick={() => setSelectedLanguage(null)}
+                  className="rounded-full px-2.5 py-1 text-[11px] font-semibold transition"
+                  style={{
+                    backgroundColor:
+                      selectedLanguage === null
+                        ? theme.ui.accentBg
+                        : theme.ui.surfaceMuted,
+                    color:
+                      selectedLanguage === null
+                        ? theme.ui.accentText
+                        : theme.ui.textSecondary,
+                  }}
+                >
+                  全部
+                </button>
+                {languageFacets.map((facet) => {
+                  const active = selectedLanguage === facet.language;
+                  return (
+                    <button
+                      key={facet.language}
+                      type="button"
+                      onClick={() =>
+                        setSelectedLanguage(active ? null : facet.language)
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition"
+                      style={{
+                        backgroundColor: active
+                          ? theme.ui.accentBg
+                          : theme.ui.surfaceMuted,
+                        color: active
+                          ? theme.ui.accentText
+                          : theme.ui.textPrimary,
+                      }}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{
+                          backgroundColor: getLanguageColor(facet.language),
+                        }}
+                      />
+                      {facet.language}
+                      <span className="opacity-70">{facet.count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div
+                  className="flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5"
+                  style={{
+                    backgroundColor: theme.ui.pageBg,
+                    borderColor: theme.ui.border,
+                  }}
+                >
+                  <Search
+                    className="h-3.5 w-3.5"
+                    style={{ color: theme.ui.textSecondary }}
+                  />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="搜索项目名、路径、框架..."
+                    className="w-44 bg-transparent text-xs outline-none"
+                    style={{ color: theme.ui.textPrimary }}
+                  />
+                </div>
+
+                <div
+                  className="flex items-center rounded-xl border p-0.5"
+                  style={{
+                    borderColor: theme.ui.border,
+                    backgroundColor: theme.ui.surfaceMuted,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setLayoutView("grid")}
+                    className="rounded-lg p-1.5 transition"
+                    style={{
+                      backgroundColor:
+                        layoutView === "grid"
+                          ? theme.ui.surfaceBg
+                          : "transparent",
+                    }}
+                    title="网格卡片视图"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLayoutView("list")}
+                    className="rounded-lg p-1.5 transition"
+                    style={{
+                      backgroundColor:
+                        layoutView === "list"
+                          ? theme.ui.surfaceBg
+                          : "transparent",
+                    }}
+                    title="紧凑列表视图"
+                  >
+                    <List className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {filteredProjects.length === 0 ? (
+              <div
+                className="rounded-2xl border p-8 text-center text-xs"
+                style={{
+                  backgroundColor: theme.ui.surfaceBg,
+                  borderColor: theme.ui.border,
+                  color: theme.ui.textSecondary,
+                }}
+              >
+                未找到匹配当前筛选条件的项目，请调整语言筛选或搜索关键字。
+              </div>
+            ) : (
+              <div
+                className={
+                  layoutView === "grid"
+                    ? "grid grid-cols-1 gap-4 md:grid-cols-2"
+                    : "space-y-3"
+                }
+              >
+                {filteredProjects.map((project) => {
+                  const isAnalyzing = scanningProjectPath === project.rootPath;
+                  const badges = [
+                    ...project.frameworks,
+                    ...project.infrastructure,
+                  ].slice(0, 7);
+
+                  return (
+                    <div
+                      key={`${project.id}-${project.relativePath}`}
+                      className="flex flex-col justify-between gap-3 rounded-2xl border p-4 transition hover:shadow-sm"
+                      style={{
+                        backgroundColor: theme.ui.surfaceBg,
+                        borderColor: theme.ui.border,
+                      }}
+                    >
+                      <div className="space-y-2.5">
+                        {/* 头部：项目名、同源多副本/Monorepo 角标、CTA */}
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <FolderGit2
+                                className="h-4 w-4 shrink-0"
+                                style={{
+                                  color: theme.layers.presentation.accent,
+                                }}
+                              />
+                              <span className="truncate text-sm font-bold">
+                                {project.name}
+                              </span>
+                              {project.isMonorepo && (
+                                <span
+                                  className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                                  style={{
+                                    backgroundColor:
+                                      theme.layers.business.badgeFill,
+                                    color: theme.layers.business.badgeText,
+                                  }}
+                                >
+                                  Monorepo
+                                </span>
+                              )}
+                              {project.isMonorepoChild && (
+                                <span
+                                  className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                                  style={{
+                                    backgroundColor: theme.ui.surfaceMuted,
+                                    color: theme.ui.textSecondary,
+                                  }}
+                                >
+                                  子包
+                                </span>
+                              )}
+                              {project.isDuplicateCopy && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                  <Copy className="h-2.5 w-2.5" />
+                                  同源多副本
+                                </span>
+                              )}
+                              {project.hasCache && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                  <CheckCircle2 className="h-2.5 w-2.5" />
+                                  已缓存
+                                </span>
+                              )}
+                            </div>
+
+                            <div
+                              className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px]"
+                              style={{ color: theme.ui.textSecondary }}
+                              title={project.rootPath}
+                            >
+                              <span className="truncate">
+                                {project.relativePath !== "."
+                                  ? project.relativePath
+                                  : project.rootPath}
+                              </span>
+                              {project.gitBranch && (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px]"
+                                  style={{
+                                    backgroundColor: theme.ui.surfaceMuted,
+                                    color: theme.ui.textPrimary,
+                                  }}
+                                >
+                                  <GitBranch className="h-2.5 w-2.5" />
+                                  {project.gitBranch}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={Boolean(scanningProjectPath)}
+                            onClick={() => onAnalyzeProject(project.rootPath)}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition hover:opacity-90 disabled:opacity-50"
+                            style={{
+                              backgroundColor: theme.ui.accentBg,
+                              color: theme.ui.accentText,
+                            }}
+                          >
+                            {isAnalyzing ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                分析中...
+                              </>
+                            ) : (
+                              <>
+                                <Layers className="h-3.5 w-3.5" />
+                                生成架构汇报
+                              </>
+                            )}
+                          </button>
+                        </div>
+
+                        {/* 彩色主语言占比进度条 */}
+                        {project.languages.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div
+                              className="flex h-2 w-full overflow-hidden rounded-full"
+                              style={{ backgroundColor: theme.ui.surfaceMuted }}
+                            >
+                              {project.languages.map((lang) => (
+                                <div
+                                  key={lang.language}
+                                  style={{
+                                    width: `${Math.max(3, lang.percentage)}%`,
+                                    backgroundColor: getLanguageColor(
+                                      lang.language
+                                    ),
+                                  }}
+                                  title={`${lang.language} ${lang.percentage}% (${lang.fileCount} 文件)`}
+                                />
+                              ))}
+                            </div>
+                            <div
+                              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]"
+                              style={{ color: theme.ui.textSecondary }}
+                            >
+                              {project.languages.map((lang) => (
+                                <span
+                                  key={lang.language}
+                                  className="inline-flex items-center gap-1"
+                                >
+                                  <span
+                                    className="h-2 w-2 rounded-full"
+                                    style={{
+                                      backgroundColor: getLanguageColor(
+                                        lang.language
+                                      ),
+                                    }}
+                                  />
+                                  <span style={{ color: theme.ui.textPrimary }}>
+                                    {lang.language}
+                                  </span>{" "}
+                                  {lang.percentage}%
+                                </span>
+                              ))}
+                              <span className="ml-auto tabular-nums">
+                                {project.fileCount} 个代码文件
+                              </span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 底部框架与基础设施徽章 */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {badges.map((badge) => (
+                          <span
+                            key={badge}
+                            className="rounded-md px-2 py-0.5 text-[11px] font-medium"
+                            style={{
+                              backgroundColor: theme.ui.surfaceMuted,
+                              color: theme.ui.textPrimary,
+                            }}
+                          >
+                            {badge}
+                          </span>
+                        ))}
+                        {badges.length === 0 && (
+                          <span
+                            className="text-[11px]"
+                            style={{ color: theme.ui.textSecondary }}
+                          >
+                            根特征：{project.markers.join(" · ") || "普通目录"}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        ) : (
+          /* 空状态能力条（PRD 4.1） */
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            {[
+              {
+                Icon: ShieldCheck,
+                title: "零 AI 纯离线 · 绝不污染目录",
+                desc: `分析内核 ${engineInfo?.name ?? "repoatlas-core"} v${engineInfo?.version ?? "0.1.0"}，所有缓存统一写入应用本地数据目录按路径哈希索引。`,
+              },
+              {
+                Icon: FolderSearch,
+                title: "TS/JS/Vue & Python 深度 AST",
+                desc: "支持 tsconfig paths 别名、NestJS/Express/FastAPI/Flask/Django 路由、跨文件调用边与通用基础设施抽取。",
+              },
+              {
+                Icon: Layers,
+                title: "未知语言降级 · 永不空白报错",
+                desc: "混合仓库或 Go/Java/C#/Rust/PHP 等语言自动降级为目录拓扑 + 包清单依赖 + 基础设施图谱并附清晰提示。",
+              },
+            ].map(({ Icon, title, desc }) => (
+              <div
+                key={title}
+                className="rounded-2xl border p-4"
+                style={{
+                  backgroundColor: theme.ui.surfaceBg,
+                  borderColor: theme.ui.border,
+                }}
+              >
+                <div className="mb-2 flex items-center gap-2 text-sm font-semibold">
+                  <Icon
+                    className="h-4 w-4"
+                    style={{ color: theme.layers.presentation.accent }}
+                  />
+                  {title}
+                </div>
+                <p
+                  className="text-xs leading-relaxed"
+                  style={{ color: theme.ui.textSecondary }}
+                >
+                  {desc}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

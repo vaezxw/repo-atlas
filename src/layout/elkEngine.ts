@@ -1,6 +1,6 @@
 import ELK from "elkjs/lib/elk.bundled.js";
 import type { ElkExtendedEdge, ElkNode } from "elkjs/lib/elk-api";
-import type { LayerKind } from "../types/graphIr";
+import { isExternalMiddlewareNode, type LayerKind } from "../types/graphIr";
 import type {
   GraphLayoutResult,
   LayoutRequest,
@@ -30,13 +30,20 @@ const elk = new ELK();
 export async function computeLayeredLayout(
   req: LayoutRequest
 ): Promise<GraphLayoutResult> {
+  const showMiddleware = req.showMiddleware ?? true;
+
   const hiddenUtilityCount = req.hideUtilities
     ? req.nodes.filter((n) => n.isUtility).length
     : 0;
+  const hiddenMiddlewareCount = !showMiddleware
+    ? req.nodes.filter((n) => isExternalMiddlewareNode(n)).length
+    : 0;
 
-  const visibleNodes = req.hideUtilities
-    ? req.nodes.filter((n) => !n.isUtility)
-    : req.nodes;
+  const visibleNodes = req.nodes.filter((n) => {
+    if (req.hideUtilities && n.isUtility) return false;
+    if (!showMiddleware && isExternalMiddlewareNode(n)) return false;
+    return true;
+  });
 
   const visibleNodeIds = new Set(visibleNodes.map((n) => n.id));
   const visibleEdges = req.edges.filter(
@@ -69,6 +76,7 @@ export async function computeLayeredLayout(
       nodes: [],
       edges: [],
       hiddenUtilityCount,
+      hiddenMiddlewareCount,
     };
   }
 
@@ -329,6 +337,7 @@ export async function computeLayeredLayout(
     nodes: positionedNodes,
     edges: positionedEdges,
     hiddenUtilityCount,
+    hiddenMiddlewareCount,
   };
 }
 

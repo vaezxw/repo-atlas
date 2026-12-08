@@ -1,10 +1,12 @@
 import { FileCode2, Fingerprint, GitCommitHorizontal, X } from "lucide-react";
 import { GRAPH_THEMES, type ThemeId } from "../themes/tokens";
-import type { GraphNode, ProjectGraphIR } from "../types/graphIr";
+import type { GraphEdge, GraphNode, ProjectGraphIR } from "../types/graphIr";
 
 interface SourceDrawerProps {
   node: GraphNode | null;
   ir: ProjectGraphIR;
+  activeNodes?: GraphNode[];
+  activeEdges?: GraphEdge[];
   themeId: ThemeId;
   onClose: () => void;
   onJumpNode: (nodeId: string) => void;
@@ -13,6 +15,8 @@ interface SourceDrawerProps {
 export function SourceDrawer({
   node,
   ir,
+  activeNodes,
+  activeEdges,
   themeId,
   onClose,
   onJumpNode,
@@ -20,9 +24,11 @@ export function SourceDrawer({
   if (!node) return null;
 
   const theme = GRAPH_THEMES[themeId];
-  const nodeMap = new Map(ir.nodes.map((n) => [n.id, n]));
-  const incoming = ir.edges.filter((e) => e.target === node.id);
-  const outgoing = ir.edges.filter((e) => e.source === node.id);
+  const nodes = activeNodes ?? ir.nodes;
+  const edges = activeEdges ?? ir.edges;
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const incoming = edges.filter((e) => e.target === node.id);
+  const outgoing = edges.filter((e) => e.source === node.id);
 
   return (
     <aside

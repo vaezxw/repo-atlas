@@ -42,8 +42,22 @@ export interface LanguageStat {
   lineCount: number;
 }
 
+export interface DirectoryHotspot {
+  relativePath: string;
+  fileCount: number;
+  lineCount: number;
+}
+
+export interface DegradedLanguageNotice {
+  language: string;
+  extensions: string[];
+  fileCount: number;
+  message: string;
+}
+
 export interface ProjectSummary {
   totalFiles: number;
+  totalDirectories?: number;
   analyzedFiles: number;
   ignoredFiles: number;
   totalLines: number;
@@ -51,6 +65,12 @@ export interface ProjectSummary {
   frameworks: string[];
   infrastructure: string[];
   circularDependencyCount: number;
+  isolatedModuleCount?: number;
+  hotspotDirectories?: DirectoryHotspot[];
+  entryPointCount?: number;
+  infrastructureNodeCount?: number;
+  externalEndpointCount?: number;
+  degradedLanguages?: DegradedLanguageNotice[];
 }
 
 export interface ArchitectureLayer {
@@ -88,6 +108,13 @@ export interface GraphEdge {
   sourceLocations: SourceLocation[];
 }
 
+export interface CompactGraphView {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  collapsedToTopLevel?: boolean;
+  aggregationNote?: string | null;
+}
+
 export interface EntryPoint {
   id: string;
   name: string;
@@ -123,6 +150,7 @@ export interface ProjectGraphIR {
   layers: ArchitectureLayer[];
   nodes: GraphNode[];
   edges: GraphEdge[];
+  compactGraph?: CompactGraphView | null;
   entryPoints: EntryPoint[];
   stateMachines: StateMachine[];
   warnings: string[];
@@ -133,4 +161,51 @@ export interface EngineInfo {
   version: string;
   offlineZeroAi: boolean;
   supportedLanguages: string[];
+}
+
+export interface LanguageShare {
+  language: string;
+  fileCount: number;
+  percentage: number;
+}
+
+export interface DiscoveredProject {
+  id: string;
+  name: string;
+  rootPath: string;
+  canonicalPath: string;
+  relativePath: string;
+  markers: string[];
+  isMonorepo: boolean;
+  isMonorepoChild: boolean;
+  gitBranch?: string | null;
+  gitRemoteUrl?: string | null;
+  isDuplicateCopy: boolean;
+  duplicateGroupKey?: string | null;
+  fileCount: number;
+  languages: LanguageShare[];
+  frameworks: string[];
+  infrastructure: string[];
+  hasCache?: boolean;
+  lastAnalyzedAt?: string | null;
+}
+
+export interface DiscoveryResult {
+  parentPath: string;
+  projects: DiscoveredProject[];
+  elapsedMs: number;
+  deduplicatedJunctions: number;
+  cancelled: boolean;
+  warnings: string[];
+}
+
+export type ArchitectureViewMode = "compact" | "detailed";
+
+export function isExternalMiddlewareNode(node: Pick<GraphNode, "kind">): boolean {
+  return (
+    node.kind === "database" ||
+    node.kind === "cache" ||
+    node.kind === "queue" ||
+    node.kind === "external"
+  );
 }
