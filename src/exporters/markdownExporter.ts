@@ -5,6 +5,7 @@ import type {
   LayerKind,
   ProjectGraphIR,
 } from "../types/graphIr";
+import { isExternalMiddlewareNode } from "../types/graphIr";
 
 export type DiagramKind = "architecture" | "callFlow";
 
@@ -17,6 +18,8 @@ export interface DiagramExportOptions {
   projectRoot?: string;
   /** Include utility nodes (default false for architecture readability). */
   includeUtilities?: boolean;
+  /** Max hop depth for entry call-flow traversal (default 8). */
+  maxCallDepth?: number;
 }
 
 export interface MarkdownReportSections {
@@ -58,6 +61,14 @@ const LAYER_FALLBACK_NAME: Record<LayerKind, string> = {
   infrastructure: "数据与基础设施层",
 };
 
+const DEFAULT_MAX_CALL_DEPTH = 8;
+
+const WIN_ABS_PATH_RE = /[A-Za-z]:(?:\\|\/)[^\s"'`()[\]{}|,;]*/g;
+const POSIX_HOME_PATH_RE =
+  /\/(?:Users|home|Documents and Settings)\/[^\s"'`()[\]{}|,;]*/gi;
+const POSIX_ROOT_PATH_RE =
+  /\/(?:var|opt|tmp|usr|etc|private|Volumes)\/[^\s"'`()[\]{}|,;]*/g;
+
 /** Escape text for Mermaid quoted node / subgraph labels. */
 export function escapeMermaidLabel(raw: string): string {
   // Placeholder pass keeps HTML entities from being re-escaped.
@@ -78,12 +89,14 @@ export function escapeMermaidLabel(raw: string): string {
     ">": "#62;",
     "[": "#91;",
     "]": "#93;",
+    "(": "#40;",
+    ")": "#41;",
+    "`": "#96;",
   };
 
   const escaped = raw
-    .replace(/\\/g, "\\\\")
-    .replace(/\n/g, " ")
-    .replace(/[#";{}|<>[\]]/g, (ch) => hold(entityMap[ch] ?? ch));
+    .replace(/\r\n|\r|\n/g, " ")
+    .replace(/[#";{}|<>[\]()`]/g, (ch) => hold(entityMap[ch] ?? ch));
 
   return escaped.replace(/\u0000(\d+)\u0000/g, (_, index: string) => {
     return held[Number(index)] ?? "";
@@ -92,7 +105,12 @@ export function escapeMermaidLabel(raw: string): string {
 
 /** Escape text for PlantUML string literals. */
 export function escapePlantUmlLabel(raw: string): string {
-  return raw.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, " ");
+  return raw.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r\n|\r|\n/g, " ");
+}
+
+/** Escape pipe and newlines so Markdown table cells stay intact. */
+export function escapeMarkdownTableCell(raw: string): string {
+  return raw.replace(/\r\n|\r|\n/g, " ").replace(/\|/g, "\\|");
 }
 
 /**
@@ -105,8 +123,52 @@ export function toMermaidSafeId(raw: string): string {
   return /^[A-Za-z_]/.test(cleaned) ? cleaned : `n_${cleaned}`;
 }
 
+function redactOneAbsolute(
+  absolute: string,
+  projectRoot?: string
+): string {
+  let value = absolute.replace(/\\/g, "/");
+
+  if (projectRoot) {
+    const rootNorm = projectRoot.replace(/\\/g, "/").replace(/\/+$/, "");
+    const lower = value.toLowerCase();
+    const rootLower = rootNorm.toLowerCase();
+    if (lower === rootLower) return ".";
+    if (lower.startsWith(`${rootLower}/`)) {
+      return value.slice(rootNorm.length + 1);
+    }
+  }
+
+  // Windows / POSIX user-home prefixes → keep project-relative trail
+  const homeMatch = value.match(
+    /^(?:[A-Za-z]:)?\/?(?:Users|home|Documents and Settings)\/[^/]+\/(.*)$/i
+  );
+  if (homeMatch) {
+    return homeMatch[1] || ".";
+  }
+
+  // Non-Users Windows drive: do not keep full hierarchy after stripping the drive
+  const winMatch = value.match(/^[A-Za-z]:\/(.+)$/);
+  if (winMatch) {
+    const parts = winMatch[1].split("/").filter(Boolean);
+    const base = parts[parts.length - 1] || "path";
+    return `[redacted]/${base}`;
+  }
+
+  // Other absolute POSIX roots (/var, /opt, …)
+  if (value.startsWith("/")) {
+    const parts = value.split("/").filter(Boolean);
+    const base = parts[parts.length - 1] || "path";
+    return `[redacted]/${base}`;
+  }
+
+  return value;
+}
+
 /**
  * Strip drive letters / user-home absolute prefixes; keep project-relative paths only.
+ * Also scrubs embedded Windows / POSIX absolute paths inside free-form strings.
+ * Does not mangle HTTP-style routes such as `/api/orders` or multi-segment routes.
  * Enabled by default for all Markdown / diagram exports.
  */
 export function redactPath(
@@ -116,37 +178,44 @@ export function redactPath(
   const enabled = options?.enabled ?? true;
   if (!enabled || !input) return input;
 
-  let value = input.replace(/\\/g, "/");
-  const root = options?.projectRoot?.replace(/\\/g, "/");
+  const root = options?.projectRoot?.replace(/\\/g, "/")?.replace(/\/+$/, "");
+  const normalized = input.replace(/\\/g, "/");
 
-  if (root) {
-    const rootNorm = root.replace(/\/+$/, "");
-    if (value.toLowerCase().startsWith(rootNorm.toLowerCase() + "/")) {
-      return value.slice(rootNorm.length + 1);
-    }
-    if (value.toLowerCase() === rootNorm.toLowerCase()) {
-      return ".";
-    }
+  const isWinAbs = /^[A-Za-z]:\//.test(normalized);
+  const isPosixHome = /^\/(?:Users|home|Documents and Settings)\//i.test(
+    normalized
+  );
+  const isPosixKnownRoot =
+    /^\/(?:var|opt|tmp|usr|etc|private|Volumes)\//i.test(normalized);
+
+  if (isWinAbs || isPosixHome || isPosixKnownRoot) {
+    return redactOneAbsolute(normalized, root);
   }
 
-  // Windows drive + absolute path → drop drive + leading absolute segments that look like homes
-  value = value.replace(/^[A-Za-z]:\//, "");
-
-  // POSIX / Windows user home prefixes
-  value = value.replace(/^\/?(?:Users|home|Documents and Settings)\/[^/]+\/?/i, "");
-  value = value.replace(/^\/?(?:Users|home)\/[^/]+\/?/i, "");
-
-  // Remaining absolute roots (e.g. /var/..., /opt/...)
-  if (value.startsWith("/")) {
-    const parts = value.split("/").filter(Boolean);
-    // Keep last 3 segments as a relative-looking trail when no project root matched
-    if (parts.length > 3) {
-      return parts.slice(-3).join("/");
-    }
-    return parts.join("/");
-  }
-
+  // Scrub embedded absolute paths inside comments / mixed strings; leave HTTP routes alone.
+  let value = input;
+  value = value.replace(WIN_ABS_PATH_RE, (match) =>
+    redactOneAbsolute(match, root)
+  );
+  value = value.replace(POSIX_HOME_PATH_RE, (match) =>
+    redactOneAbsolute(match, root)
+  );
+  value = value.replace(POSIX_ROOT_PATH_RE, (match) =>
+    redactOneAbsolute(match, root)
+  );
   return value;
+}
+
+function maybeRedactLabel(
+  label: string,
+  options?: DiagramExportOptions
+): string {
+  if (options?.redactPaths === false) return label;
+  if (!/[\\/]/.test(label) && !/^[A-Za-z]:/.test(label)) return label;
+  return redactPath(label, {
+    projectRoot: options?.projectRoot,
+    enabled: true,
+  });
 }
 
 function resolveDisplayName(
@@ -155,15 +224,7 @@ function resolveDisplayName(
 ): string {
   const override = options?.displayNames?.[node.id];
   const base = override ?? node.label;
-  if (options?.redactPaths === false) return base;
-  // Only redact when the label looks path-like
-  if (/[\\/]/.test(base) || /^[A-Za-z]:/.test(base)) {
-    return redactPath(base, {
-      projectRoot: options?.projectRoot,
-      enabled: true,
-    });
-  }
-  return base;
+  return maybeRedactLabel(base, options);
 }
 
 function selectNodes(
@@ -188,6 +249,10 @@ function selectEdges(
 function layerTitle(graph: ProjectGraphIR, kind: LayerKind): string {
   const found = graph.layers.find((l) => l.kind === kind);
   return found?.name ?? LAYER_FALLBACK_NAME[kind];
+}
+
+function chineseLayerName(graph: ProjectGraphIR, kind: LayerKind): string {
+  return layerTitle(graph, kind);
 }
 
 function redactLocationPath(
@@ -240,14 +305,7 @@ export function graphToMermaid(
     const from = toMermaidSafeId(edge.source);
     const to = toMermaidSafeId(edge.target);
     if (edge.label) {
-      const edgeLabel = escapeMermaidLabel(
-        redact && /[\\/]/.test(edge.label)
-          ? redactPath(edge.label, {
-              projectRoot: opts.projectRoot,
-              enabled: true,
-            })
-          : edge.label
-      );
+      const edgeLabel = escapeMermaidLabel(maybeRedactLabel(edge.label, opts));
       lines.push(`  ${from} -->|"${edgeLabel}"| ${to}`);
     } else {
       lines.push(`  ${from} --> ${to}`);
@@ -294,7 +352,7 @@ export function graphToPlantUml(
     const from = toMermaidSafeId(edge.source);
     const to = toMermaidSafeId(edge.target);
     if (edge.label) {
-      const edgeLabel = escapePlantUmlLabel(edge.label);
+      const edgeLabel = escapePlantUmlLabel(maybeRedactLabel(edge.label, opts));
       lines.push(`${from} --> ${to} : ${edgeLabel}`);
     } else {
       lines.push(`${from} --> ${to}`);
@@ -303,6 +361,104 @@ export function graphToPlantUml(
 
   lines.push("@enduml");
   return `${lines.join("\n")}\n`;
+}
+
+function isCallFlowEdge(edge: GraphEdge): boolean {
+  return (
+    edge.kind === "call" ||
+    edge.kind === "httpRequest" ||
+    edge.kind === "dataAccess"
+  );
+}
+
+/** Multi-hop BFS from entry nodes with depth limit and cycle dedupe. */
+function collectCallFlowReachable(
+  graph: ProjectGraphIR,
+  options: DiagramExportOptions
+): { nodeIds: Set<string>; edges: GraphEdge[] } {
+  const includeUtilities = options.includeUtilities ?? false;
+  const maxDepth = options.maxCallDepth ?? DEFAULT_MAX_CALL_DEPTH;
+  const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+
+  const isAllowed = (id: string, asEntry = false): boolean => {
+    const node = nodeById.get(id);
+    if (!node) return false;
+    if (asEntry) return true;
+    if (!includeUtilities && node.isUtility) return false;
+    return true;
+  };
+
+  const callEdges = [...graph.edges]
+    .filter(isCallFlowEdge)
+    .sort((a, b) => a.id.localeCompare(b.id));
+
+  const outgoing = new Map<string, GraphEdge[]>();
+  for (const edge of callEdges) {
+    const list = outgoing.get(edge.source);
+    if (list) list.push(edge);
+    else outgoing.set(edge.source, [edge]);
+  }
+
+  const entryNodeIds = [...new Set(graph.entryPoints.map((e) => e.nodeId))];
+  const reachable = new Set<string>();
+  const usedEdgeIds = new Set<string>();
+
+  const walkFrom = (startId: string) => {
+    if (!nodeById.has(startId)) return;
+    const queue: Array<{ id: string; depth: number }> = [
+      { id: startId, depth: 0 },
+    ];
+    const visited = new Set<string>();
+
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      if (visited.has(current.id)) continue;
+      visited.add(current.id);
+
+      const asEntry = current.depth === 0 && entryNodeIds.includes(current.id);
+      if (!isAllowed(current.id, asEntry)) continue;
+      reachable.add(current.id);
+
+      if (current.depth >= maxDepth) continue;
+
+      for (const edge of outgoing.get(current.id) ?? []) {
+        if (visited.has(edge.target)) {
+          // Cycle edge back to an already-seen node: keep the edge if both ends stay
+          if (reachable.has(edge.target) || isAllowed(edge.target)) {
+            usedEdgeIds.add(edge.id);
+          }
+          continue;
+        }
+        if (!isAllowed(edge.target)) continue;
+        usedEdgeIds.add(edge.id);
+        queue.push({ id: edge.target, depth: current.depth + 1 });
+      }
+    }
+  };
+
+  for (const entryId of entryNodeIds.sort((a, b) => a.localeCompare(b))) {
+    walkFrom(entryId);
+  }
+
+  // If no entry points, fall back to all call-graph participants (respect utilities filter)
+  if (reachable.size === 0) {
+    for (const edge of callEdges) {
+      if (isAllowed(edge.source)) reachable.add(edge.source);
+      if (isAllowed(edge.target)) reachable.add(edge.target);
+      if (reachable.has(edge.source) && reachable.has(edge.target)) {
+        usedEdgeIds.add(edge.id);
+      }
+    }
+  }
+
+  const edges = callEdges.filter(
+    (e) =>
+      usedEdgeIds.has(e.id) &&
+      reachable.has(e.source) &&
+      reachable.has(e.target)
+  );
+
+  return { nodeIds: reachable, edges };
 }
 
 /** Key entry / call-flow Mermaid focused on entryPoints and call/http edges. */
@@ -318,35 +474,11 @@ export function graphToEntryCallFlowMermaid(
     includeUtilities: options.includeUtilities ?? false,
   };
 
-  const entryNodeIds = new Set(graph.entryPoints.map((e) => e.nodeId));
-  const callEdges = [...graph.edges]
-    .filter(
-      (e) =>
-        e.kind === "call" ||
-        e.kind === "httpRequest" ||
-        e.kind === "dataAccess"
-    )
-    .sort((a, b) => a.id.localeCompare(b.id));
-
-  const reachable = new Set<string>(entryNodeIds);
-  for (const edge of callEdges) {
-    if (reachable.has(edge.source)) reachable.add(edge.target);
-  }
-  // If no entry points, fall back to all call-graph participants
-  if (reachable.size === 0) {
-    for (const edge of callEdges) {
-      reachable.add(edge.source);
-      reachable.add(edge.target);
-    }
-  }
+  const { nodeIds, edges } = collectCallFlowReachable(graph, opts);
 
   const nodes = [...graph.nodes]
-    .filter((n) => reachable.has(n.id))
+    .filter((n) => nodeIds.has(n.id))
     .sort((a, b) => a.id.localeCompare(b.id));
-  const nodeIds = new Set(nodes.map((n) => n.id));
-  const edges = callEdges.filter(
-    (e) => nodeIds.has(e.source) && nodeIds.has(e.target)
-  );
 
   const lines: string[] = ["flowchart LR"];
 
@@ -372,9 +504,8 @@ export function graphToEntryCallFlowMermaid(
     const from = toMermaidSafeId(edge.source);
     const to = toMermaidSafeId(edge.target);
     if (edge.label) {
-      lines.push(
-        `  ${from} -->|"${escapeMermaidLabel(edge.label)}"| ${to}`
-      );
+      const edgeLabel = escapeMermaidLabel(maybeRedactLabel(edge.label, opts));
+      lines.push(`  ${from} -->|"${edgeLabel}"| ${to}`);
     } else {
       lines.push(`  ${from} --> ${to}`);
     }
@@ -383,19 +514,37 @@ export function graphToEntryCallFlowMermaid(
   return `${lines.join("\n")}\n`;
 }
 
+function entryDisplayName(
+  entry: EntryPoint,
+  options: DiagramExportOptions
+): string {
+  const fromMap =
+    options.displayNames?.[entry.id] ?? options.displayNames?.[entry.nodeId];
+  if (fromMap) return fromMap;
+  const sep = entry.name.indexOf("·");
+  if (sep >= 0) return entry.name.slice(sep + 1).trim();
+  return entry.name;
+}
+
 function formatEntryLabel(
   entry: EntryPoint,
   options: DiagramExportOptions
 ): string {
-  const route = entry.routeOrTarget
-    ? redactPath(entry.routeOrTarget, {
+  const display = entryDisplayName(entry, options);
+  const routeRaw = entry.routeOrTarget ?? "";
+  const route = routeRaw
+    ? redactPath(routeRaw, {
         projectRoot: options.projectRoot,
         enabled: options.redactPaths ?? true,
       })
     : "";
-  const method = entry.method ? `${entry.method} ` : "";
-  if (route) return `${entry.name} · ${method}${route}`.trim();
-  return entry.name;
+  const method = entry.method?.trim() ?? "";
+
+  if (method || route) {
+    const head = [method, route].filter(Boolean).join(" ");
+    return display ? `${head}（${display}）` : head;
+  }
+  return display;
 }
 
 function resolveSections(
@@ -404,40 +553,50 @@ function resolveSections(
   return { ...DEFAULT_MARKDOWN_SECTIONS, ...partial };
 }
 
-function buildOverviewSection(
-  graph: ProjectGraphIR,
-  redactPaths: boolean
+function formatLanguagesSummary(
+  languages: ProjectGraphIR["summary"]["languages"]
 ): string {
-  const root = redactPath(graph.rootPath, {
-    projectRoot: graph.rootPath,
-    enabled: redactPaths,
-  });
-  const displayRoot = redactPaths
-    ? `[workspace]/${graph.projectName}`
-    : graph.rootPath;
+  const total = languages.reduce((sum, item) => sum + item.fileCount, 0);
+  if (total <= 0 || languages.length === 0) return "—";
+  return languages
+    .map((item) => {
+      const pct = Math.round((item.fileCount / total) * 100);
+      return `${item.language} ${pct}%`;
+    })
+    .join(" · ");
+}
 
-  const langs = graph.summary.languages
-    .map((l) => `${l.language} (${l.fileCount} 文件 / ${l.lineCount} 行)`)
-    .join("、");
-  const frameworks = graph.summary.frameworks.join("、") || "—";
-  const infra = graph.summary.infrastructure.join("、") || "—";
+function buildOverviewSection(graph: ProjectGraphIR): string {
+  const languagesSummary = formatLanguagesSummary(graph.summary.languages);
+  const techBadges = [
+    ...graph.summary.frameworks,
+    ...graph.summary.infrastructure,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const moduleCount = graph.nodes.filter(
+    (n) => !n.isUtility && !isExternalMiddlewareNode(n)
+  ).length;
+  const entryCount =
+    graph.summary.entryPointCount ?? graph.entryPoints.length;
+  const infraCount =
+    graph.summary.infrastructureNodeCount ??
+    graph.nodes.filter((n) => isExternalMiddlewareNode(n)).length;
+  const isolatedCount = graph.summary.isolatedModuleCount ?? 0;
+  const dirs = graph.summary.totalDirectories ?? "—";
 
   return [
     "## 1. 项目概览",
     "",
-    `| 项 | 值 |`,
-    `| --- | --- |`,
-    `| 项目名称 | ${graph.projectName} |`,
-    `| 项目路径 | \`${displayRoot}\` |`,
-    `| 相对根 | \`${root}\` |`,
-    `| 分析时间 | ${graph.generatedAt} |`,
-    `| 已解析文件 | ${graph.summary.analyzedFiles} / ${graph.summary.totalFiles} |`,
-    `| 代码总行数 | ${graph.summary.totalLines} |`,
-    `| 语言分布 | ${langs || "—"} |`,
-    `| 框架 | ${frameworks} |`,
-    `| 基础设施 | ${infra} |`,
-    `| 环依赖 | ${graph.summary.circularDependencyCount} |`,
-    `| 入口点 | ${graph.summary.entryPointCount ?? graph.entryPoints.length} |`,
+    `| 属性 | 数值/内容 |`,
+    `| :--- | :--- |`,
+    `| **项目名称** | ${escapeMarkdownTableCell(graph.projectName)} |`,
+    `| **代码规模** | ${graph.summary.analyzedFiles} 个有效文件 / ${graph.summary.totalLines} 行代码 / ${dirs} 个目录 |`,
+    `| **主要语言构成** | ${escapeMarkdownTableCell(languagesSummary)} |`,
+    `| **识别技术栈** | ${escapeMarkdownTableCell(techBadges || "—")} |`,
+    `| **架构资产统计** | 核心模块 ${moduleCount} 个 · 对外入口 ${entryCount} 个 · 基础设施 ${infraCount} 项 |`,
+    `| **静态健康提示** | 跨模块循环依赖 ${graph.summary.circularDependencyCount} 处 · 孤立模块 ${isolatedCount} 个 |`,
     "",
   ].join("\n");
 }
@@ -449,28 +608,19 @@ function buildAppendixTable(
   const rows = [...graph.nodes]
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((n) => {
-      const name = resolveDisplayName(n, options);
-      const path = redactLocationPath(n.relativePath, options);
-      const apis = graph.entryPoints
-        .filter((e) => e.nodeId === n.id)
-        .map((e) => {
-          const route = e.routeOrTarget
-            ? redactPath(e.routeOrTarget, {
-                projectRoot: options.projectRoot,
-                enabled: options.redactPaths ?? true,
-              })
-            : "";
-          return [e.method, route || e.name].filter(Boolean).join(" ");
-        })
-        .join("<br>");
-      return `| ${name} | ${n.layer} | ${n.kind} | \`${path}\` | ${n.lineCount} | ${apis || "—"} |`;
+      const name = escapeMarkdownTableCell(resolveDisplayName(n, options));
+      const layer = escapeMarkdownTableCell(chineseLayerName(graph, n.layer));
+      const path = escapeMarkdownTableCell(
+        redactLocationPath(n.relativePath, options)
+      );
+      return `| ${layer} | ${name} | \`${path}\` | ${n.fileCount} |`;
     });
 
   return [
-    "## 4. 模块与 API 附录",
+    "## 4. 模块与接口清单附录",
     "",
-    `| 模块 | 分层 | 类型 | 路径 | 行数 | 关联 API / 入口 |`,
-    `| --- | --- | --- | --- | ---: | --- |`,
+    `| 所属层级 | 业务名称（含自定义） | 源码相对路径 | 文件数 |`,
+    `| :--- | :--- | :--- | :--- |`,
     ...rows,
     "",
   ].join("\n");
@@ -490,23 +640,22 @@ export function exportMarkdownReport(options: MarkdownReportOptions): string {
     projectRoot: graph.rootPath,
   };
 
+  const reporter = options.reporter?.trim() ? options.reporter.trim() : "未填写";
+
   const parts: string[] = [
     `# ${options.title}`,
     "",
-    `- 汇报人：${options.reporter}`,
-    `- 日期：${options.date}`,
-    `- 项目：${graph.projectName}`,
-    `- 路径脱敏：${redactPaths ? "开启" : "关闭"}`,
+    `> **汇报人**：${reporter} ｜ **生成日期**：${options.date} ｜ **分析工具**：RepoAtlas（零 AI 静态分析）`,
     "",
   ];
 
   if (sections.projectOverview) {
-    parts.push(buildOverviewSection(graph, redactPaths));
+    parts.push(buildOverviewSection(graph));
   }
 
   if (sections.layeredArchitecture) {
     parts.push(
-      "## 2. 分层技术架构（Mermaid）",
+      "## 2. 分层技术架构图",
       "",
       "```mermaid",
       graphToMermaid(graph, diagramOpts).trimEnd(),
@@ -517,7 +666,7 @@ export function exportMarkdownReport(options: MarkdownReportOptions): string {
 
   if (sections.entryCallFlow) {
     parts.push(
-      "## 3. 关键入口调用链（Mermaid）",
+      "## 3. 核心入口调用流程图",
       "",
       "```mermaid",
       graphToEntryCallFlowMermaid(graph, diagramOpts).trimEnd(),

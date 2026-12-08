@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Copy,
   FileCode2,
@@ -37,6 +37,8 @@ export interface ExportReportModalProps {
   /** Optional architecture / call-graph IR; defaults to projectOverview. */
   architectureGraph?: ProjectGraphIR | null;
   themeId: ThemeId;
+  /** Double-click rename map (node id → Chinese / custom display name). */
+  displayNames?: Record<string, string>;
   onClose: () => void;
   onExportMarkdown: (payload: ExportReportPayload) => void;
   onExportHtml: (payload: ExportReportPayload) => void;
@@ -70,19 +72,22 @@ export function buildExportPayload(input: {
   sections: MarkdownReportSections;
   themeId: ThemeId;
   redactPaths: boolean;
+  displayNames?: Record<string, string>;
 }): ExportReportPayload {
   const architecture = input.architectureGraph ?? input.graph;
   const markdown = exportMarkdownReport({
     graph: architecture,
     title: input.meta.title,
-    reporter: input.meta.reporter || "未署名",
+    reporter: input.meta.reporter || "未填写",
     date: input.meta.date,
     sections: input.sections,
     redactPaths: input.redactPaths,
+    displayNames: input.displayNames,
   });
   const mermaidArchitecture = graphToMermaid(architecture, {
     redactPaths: input.redactPaths,
     projectRoot: architecture.rootPath,
+    displayNames: input.displayNames,
   });
 
   return {
@@ -100,9 +105,9 @@ const SECTION_OPTIONS: Array<{
   label: string;
 }> = [
   { key: "projectOverview", label: "项目概览" },
-  { key: "layeredArchitecture", label: "分层技术架构（Mermaid）" },
-  { key: "entryCallFlow", label: "关键入口调用链（Mermaid）" },
-  { key: "moduleApiAppendix", label: "模块与 API 附录表" },
+  { key: "layeredArchitecture", label: "分层技术架构图" },
+  { key: "entryCallFlow", label: "核心入口调用流程图" },
+  { key: "moduleApiAppendix", label: "模块与接口清单附录" },
 ];
 
 export function ExportReportModal({
@@ -110,6 +115,7 @@ export function ExportReportModal({
   projectOverview,
   architectureGraph = null,
   themeId: initialThemeId,
+  displayNames,
   onClose,
   onExportMarkdown,
   onExportHtml,
@@ -128,18 +134,48 @@ export function ExportReportModal({
   const [redactPaths, setRedactPaths] = useState(true);
   const [copyHint, setCopyHint] = useState<string | null>(null);
 
+  // When reopening, sync latest overview / theme and clear copy hint.
+  useEffect(() => {
+    if (!open) return;
+    setMeta(buildDefaultExportMeta(projectOverview));
+    setThemeId(initialThemeId);
+    setCopyHint(null);
+  }, [open, projectOverview, initialThemeId]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   const skinTheme = GRAPH_THEMES[themeId];
 
-  const payload = buildExportPayload({
-    graph: projectOverview,
+  const payload = useMemo(() => {
+    if (!open) return null;
+    return buildExportPayload({
+      graph: projectOverview,
+      architectureGraph,
+      meta,
+      sections,
+      themeId,
+      redactPaths,
+      displayNames,
+    });
+  }, [
+    open,
+    projectOverview,
     architectureGraph,
     meta,
     sections,
     themeId,
     redactPaths,
-  });
+    displayNames,
+  ]);
 
-  if (!open) return null;
+  if (!open || !payload) return null;
 
   const toggleSection = (key: keyof MarkdownReportSections) => {
     setSections((prev) => ({ ...prev, [key]: !prev[key] }));

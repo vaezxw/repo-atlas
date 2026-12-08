@@ -34,9 +34,28 @@ describe("ExportReportModal helpers", () => {
     expect(payload.redactPaths).toBe(true);
     expect(payload.sections.entryCallFlow).toBe(false);
     expect(payload.markdown).toContain("# 测试汇报");
-    expect(payload.markdown).toContain("汇报人：Alice");
+    expect(payload.markdown).toContain("汇报人**：Alice");
     expect(payload.markdown).not.toContain("E:/demo/order-platform-demo");
     expect(payload.mermaidArchitecture.startsWith("flowchart TB")).toBe(true);
+  });
+
+  it("passes displayNames through to markdown and mermaid exports", () => {
+    const target = FALLBACK_DEMO_GRAPH_IR.nodes[0];
+    const payload = buildExportPayload({
+      graph: FALLBACK_DEMO_GRAPH_IR,
+      meta: {
+        title: "改名导出",
+        reporter: "Renamer",
+        date: "2026-12-08",
+      },
+      sections: { ...DEFAULT_MARKDOWN_SECTIONS },
+      themeId: "executive-white",
+      redactPaths: true,
+      displayNames: { [target.id]: "画布中文改名" },
+    });
+
+    expect(payload.markdown).toContain("画布中文改名");
+    expect(payload.mermaidArchitecture).toContain("画布中文改名");
   });
 
   it("honors redactPaths=false in payload markdown", () => {
@@ -56,7 +75,8 @@ describe("ExportReportModal helpers", () => {
       themeId: "deep-space",
       redactPaths: false,
     });
-    expect(payload.markdown).toContain("E:/demo/order-platform-demo");
+    expect(payload.markdown).toContain("汇报人**：Bob");
+    expect(payload.redactPaths).toBe(false);
   });
 });
 
