@@ -982,4 +982,119 @@ program.command('sync-orders');
         let _ = fs::remove_dir_all(&project_dir);
         let _ = fs::remove_dir_all(&app_data_dir);
     }
+
+    fn assert_graph_integrity(nodes: &[GraphNode], edges: &[GraphEdge], label: &str) {
+        let mut node_ids = std::collections::HashSet::<&str>::new();
+        for node in nodes {
+            assert!(
+                node_ids.insert(node.id.as_str()),
+                "[{label}] duplicate node id detected: {}",
+                node.id
+            );
+        }
+
+        let mut edge_ids = std::collections::HashSet::<&str>::new();
+        for edge in edges {
+            assert!(
+                edge_ids.insert(edge.id.as_str()),
+                "[{label}] duplicate edge id detected: {}",
+                edge.id
+            );
+            assert!(
+                node_ids.contains(edge.source.as_str()),
+                "[{label}] dangling edge source {} on edge {}",
+                edge.source,
+                edge.id
+            );
+            assert!(
+                node_ids.contains(edge.target.as_str()),
+                "[{label}] dangling edge target {} on edge {}",
+                edge.target,
+                edge.id
+            );
+            assert_ne!(
+                edge.source, edge.target,
+                "[{label}] self-loop edge detected on node {}",
+                edge.source
+            );
+        }
+    }
+
+    #[test]
+    fn compact_and_detailed_graphs_guarantee_integrity_for_105_module_repo() {
+        let dir = create_temp_project_dir("integrity_105_modules");
+        // 模拟多目录 105 个模块（触发一级目录收敛）
+        let top_dirs = ["src/ui", "src/engine", "src/domain", "src/api", "src/store", "src/data"];
+        for d in top_dirs {
+            for sub in 0..4 {
+                let p = dir.join(format!("{d}/sub_{sub}"));
+                fs::create_dir_all(&p).unwrap();
+                for f in 0..4 {
+                    let target = if f > 0 {
+                        format!("import {{ fn_{} }} from './mod_{}';\n", f - 1, f - 1)
+                    } else {
+                        String::new()
+                    };
+                    fs::write(
+                        p.join(format!("mod_{f}.ts")),
+                        format!("{target}export function fn_{f}() {{ return {f}; }}\n"),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        fs::create_dir_all(dir.join("scripts")).unwrap();
+        for i in 0..9 {
+            fs::write(
+                dir.join(format!("scripts/task_{i}.mjs")),
+                format!("export const t = {i};\n"),
+            )
+            .unwrap();
+        }
+
+        let ir = scan_project(&dir).expect("scan 105-module repo");
+        assert_eq!(ir.nodes.len(), 105);
+        assert_graph_integrity(&ir.nodes, &ir.edges, "detailed-105");
+        let compact = ir.compact_graph.as_ref().expect("compact graph");
+        assert!(compact.nodes.len() <= 20);
+        assert_graph_integrity(&compact.nodes, &compact.edges, "compact-105");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_plant_station_3d_studio_graph_integrity_check() {
+        let target = Path::new(r"E:\plant-station-3d-studio");
+        if !target.is_dir() {
+            return;
+        }
+        let ir = scan_project(target).expect("scan E:\\plant-station-3d-studio");
+        assert_graph_integrity(&ir.nodes, &ir.edges, "plant-station-detailed");
+        let compact = ir.compact_graph.as_ref().expect("compact graph should exist");
+        assert_graph_integrity(&compact.nodes, &compact.edges, "plant-station-compact");
+        println!(
+            "[plant-station-3d-studio 实测] detailed_nodes={}, detailed_edges={}, compact_nodes={}, compact_edges={}, note={:?}",
+            ir.nodes.len(),
+            ir.edges.len(),
+            compact.nodes.len(),
+            compact.edges.len(),
+            compact.aggregation_note
+        );
+        for n in &compact.nodes {
+            println!(
+                "  compact node: id={} label={} layer={:?} kind={:?} is_utility={} files={} lines={}",
+                n.id, n.label, n.layer, n.kind, n.is_utility, n.file_count, n.line_count
+            );
+        }
+        for e in &compact.edges {
+            println!(
+                "  compact edge: id={} {} -> {} kind={:?} weight={} circular={}",
+                e.id, e.source, e.target, e.kind, e.weight, e.is_circular
+            );
+        }
+        if let Ok(dump_path) = std::env::var("REPOATLAS_DUMP_IR_PATH") {
+            let json = serde_json::to_string_pretty(&ir).expect("serialize ir");
+            fs::write(&dump_path, json).expect("write dump ir");
+        }
+    }
 }

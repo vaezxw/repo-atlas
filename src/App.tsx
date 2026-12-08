@@ -65,6 +65,7 @@ export default function App() {
   const [engineInfo, setEngineInfo] = useState<EngineInfo | null>(null);
   const [layout, setLayout] = useState<GraphLayoutResult | null>(null);
   const [layoutLoading, setLayoutLoading] = useState(false);
+  const [layoutError, setLayoutError] = useState<string | null>(null);
 
   // 发现台状态
   const [maxDepth, setMaxDepth] = useState(3);
@@ -119,18 +120,20 @@ export default function App() {
     if (!ir) return;
     let cancelled = false;
     setLayoutLoading(true);
+    setLayoutError(null);
     sharedElkWorker
       .layoutGraph(ir, direction, hideUtilities, viewMode, showMiddleware)
       .then((res) => {
         if (!cancelled) {
           setLayout(res);
+          setLayoutError(null);
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setErrorMessage(
-            `ELKjs 自动排版失败：${err instanceof Error ? err.message : String(err)}`
-          );
+          const msg = `ELKjs 自动排版失败：${err instanceof Error ? err.message : String(err)}`;
+          setLayoutError(msg);
+          setErrorMessage(msg);
         }
       })
       .finally(() => {
@@ -482,6 +485,7 @@ export default function App() {
               layout={layout}
               svgMarkup={previewSvgMarkup}
               layoutLoading={layoutLoading}
+              layoutError={layoutError}
               direction={direction}
               viewMode={viewMode}
               hasCompactView={hasCompactView}
