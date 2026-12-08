@@ -5,6 +5,8 @@ import type { ProjectGraphIR } from "../types/graphIr";
 export interface SvgRenderOptions {
   themeId: ThemeId;
   selectedNodeId?: string | null;
+  selectedEdgeId?: string | null;
+  searchMatchedNodeIds?: string[] | null;
   transparentBackground?: boolean;
   includeHeader?: boolean;
 }
@@ -98,6 +100,11 @@ export function renderGraphToSvg(
   const width = layout.width;
   const height = layout.height;
   const selectedId = options.selectedNodeId ?? null;
+  const selectedEdgeId = options.selectedEdgeId ?? null;
+  const searchSet =
+    options.searchMatchedNodeIds && options.searchMatchedNodeIds.length > 0
+      ? new Set(options.searchMatchedNodeIds)
+      : null;
 
   const lines: string[] = [];
   lines.push(
@@ -222,20 +229,34 @@ export function renderGraphToSvg(
   }
   lines.push("  </g>");
 
-  // 依赖连线（置于节点之上便于清晰追踪跨层关系，但采用克制透明度与圆角折线）
+  // 依赖连线（置于节点之上便于清晰追踪跨层关系，但采用克制透明度与圆角折线；透明热区支持点击边溯源）
   lines.push(`  <g data-layer="dependency-edges">`);
   for (const edge of layout.edges) {
     const pathD = pointsToRoundedPath(edge.points, 8);
     if (!pathD) continue;
-    const stroke = edge.isCircular ? theme.edgeCircularColor : theme.edgeColor;
+    const isEdgeSelected = selectedEdgeId === edge.id;
+    const stroke = isEdgeSelected
+      ? theme.nodeSelectedBorder
+      : edge.isCircular
+        ? theme.edgeCircularColor
+        : theme.edgeColor;
     const marker = edge.isCircular
       ? "url(#ra-arrow-circular)"
       : "url(#ra-arrow-default)";
     const dash = edge.isCircular ? ` stroke-dasharray="5 3.5"` : "";
-    const strokeWidth = edge.isCircular ? 1.85 : 1.4;
+    const strokeWidth = isEdgeSelected ? 2.5 : edge.isCircular ? 1.85 : 1.4;
+    const edgeOpacity =
+      searchSet &&
+      !searchSet.has(edge.source) &&
+      !searchSet.has(edge.target)
+        ? ` opacity="0.28"`
+        : "";
 
     lines.push(
-      `    <g data-edge-id="${escapeXml(edge.id)}" data-circular="${edge.isCircular}">`
+      `    <g class="ra-edge" data-edge-id="${escapeXml(edge.id)}" data-circular="${edge.isCircular}"${edgeOpacity} style="cursor:pointer">`
+    );
+    lines.push(
+      `      <path d="${pathD}" fill="none" stroke="transparent" stroke-width="12"/>`
     );
     lines.push(
       `      <path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dash} marker-end="${marker}"/>`
@@ -255,10 +276,10 @@ export function renderGraphToSvg(
       const py = Math.round(edge.labelPosition.y - pillH / 2);
 
       lines.push(
-        `      <rect x="${px}" y="${py}" width="${pillW}" height="${pillH}" rx="9" fill="${theme.edgeLabelBg}" stroke="${edge.isCircular ? theme.edgeCircularColor : theme.edgeLabelBorder}" stroke-width="0.9"/>`
+        `      <rect x="${px}" y="${py}" width="${pillW}" height="${pillH}" rx="9" fill="${theme.edgeLabelBg}" stroke="${isEdgeSelected ? theme.nodeSelectedBorder : edge.isCircular ? theme.edgeCircularColor : theme.edgeLabelBorder}" stroke-width="${isEdgeSelected ? 1.4 : 0.9}"/>`
       );
       lines.push(
-        `      <text x="${edge.labelPosition.x}" y="${py + 12.5}" text-anchor="middle" font-family="${escapeXml(theme.fontFamily)}" font-size="10" font-weight="500" fill="${edge.isCircular ? theme.edgeCircularColor : theme.edgeLabelText}">${escapeXml(labelText)}</text>`
+        `      <text x="${edge.labelPosition.x}" y="${py + 12.5}" text-anchor="middle" font-family="${escapeXml(theme.fontFamily)}" font-size="10" font-weight="${isEdgeSelected ? 700 : 500}" fill="${isEdgeSelected ? theme.nodeSelectedBorder : edge.isCircular ? theme.edgeCircularColor : theme.edgeLabelText}">${escapeXml(labelText)}</text>`
       );
     }
     lines.push("    </g>");
@@ -270,31 +291,82 @@ export function renderGraphToSvg(
   for (const node of layout.nodes) {
     const laneToken = theme.layers[node.layer];
     const isSelected = selectedId === node.id;
-    const borderColor = isSelected ? theme.nodeSelectedBorder : theme.nodeBorder;
-    const borderWidth = isSelected ? 2.2 : 1.2;
+    const isHighlighted = Boolean(node.highlighted);
+    const isSearchMatched = searchSet ? searchSet.has(node.id) : false;
+    const dimmed = searchSet ? !isSearchMatched : false;
 
-    const titleText = truncateLabel(node.label, 22);
-    const subtitleText = truncateLabel(node.qualifiedName, 28);
+    const highlightAccent = theme.isDark ? "#F59E0B" : "#D97706";
+    const borderColor = isSelected
+      ? theme.nodeSelectedBorder
+      : isSearchMatched
+        ? "#10B981"
+        : isHighlighted
+          ? highlightAccent
+          : theme.nodeBorder;
+    const borderWidth = isSelected
+      ? 2.4
+      : isSearchMatched || isHighlighted
+        ? 2.2
+        : 1.2;
+
+    const titleText = truncateLabel(node.label, 21);
+    const subSource =
+      node.customName &&
+      node.originalLabel &&
+      node.originalLabel !== node.customName
+        ? `${node.originalLabel} · ${node.qualifiedName}`
+        : node.qualifiedName;
+    const subtitleText = truncateLabel(subSource, 28);
     const metaRight =
       node.fileCount > 1
         ? `${node.fileCount} files · ${node.lineCount}L`
         : `${node.lineCount} lines`;
 
     lines.push(
-      `    <g class="ra-node" data-node-id="${escapeXml(node.id)}" style="cursor:pointer">`
+      `    <g class="ra-node" data-node-id="${escapeXml(node.id)}" data-highlighted="${isHighlighted}"${dimmed ? ` opacity="0.32"` : ""} style="cursor:pointer">`
     );
     lines.push(
       `      <title>${escapeXml(node.label)} (${escapeXml(node.qualifiedName)})</title>`
     );
+    if (isHighlighted || isSearchMatched) {
+      lines.push(
+        `      <rect x="${node.x - 3}" y="${node.y - 3}" width="${node.width + 6}" height="${node.height + 6}" rx="12" fill="none" stroke="${isSearchMatched ? "#10B981" : highlightAccent}" stroke-opacity="0.35" stroke-width="3"/>`
+      );
+    }
     lines.push(
       `      <rect x="${node.x}" y="${node.y}" width="${node.width}" height="${node.height}" rx="10" fill="${theme.nodeBg}" stroke="${borderColor}" stroke-width="${borderWidth}" filter="url(#ra-node-shadow)"/>`
     );
     // 左侧分层强调色条
     lines.push(
-      `      <rect x="${node.x}" y="${node.y + 8}" width="4" height="${node.height - 16}" rx="2" fill="${laneToken.accent}"/>`
+      `      <rect x="${node.x}" y="${node.y + 8}" width="4" height="${node.height - 16}" rx="2" fill="${isHighlighted ? highlightAccent : laneToken.accent}"/>`
     );
 
-    // 主标题 + 英文限定名副标题（使用标准 <text> + <tspan>）
+    // 右上角微调状态徽标（重点高亮 / 折叠子节点计数）
+    let rightBadgeCursor = node.x + node.width - 10;
+    if (node.collapsed && (node.collapsedChildCount ?? 0) > 0) {
+      const cText = `+${node.collapsedChildCount} 折叠`;
+      const cW = Math.max(44, Math.round(estimateTextUnits(cText) * 5.2 + 12));
+      const cx = rightBadgeCursor - cW;
+      lines.push(
+        `      <rect x="${cx}" y="${node.y + 6}" width="${cW}" height="15" rx="7.5" fill="${laneToken.badgeFill}" stroke="${laneToken.accent}" stroke-width="0.7"/>`
+      );
+      lines.push(
+        `      <text x="${cx + cW / 2}" y="${node.y + 16.5}" text-anchor="middle" font-family="${escapeXml(theme.fontFamily)}" font-size="8.8" font-weight="700" fill="${laneToken.badgeText}">${escapeXml(cText)}</text>`
+      );
+      rightBadgeCursor = cx - 4;
+    }
+    if (isHighlighted) {
+      const hW = 34;
+      const hx = rightBadgeCursor - hW;
+      lines.push(
+        `      <rect x="${hx}" y="${node.y + 6}" width="${hW}" height="15" rx="7.5" fill="${theme.isDark ? "#78350F" : "#FEF3C7"}" stroke="${highlightAccent}" stroke-width="0.7"/>`
+      );
+      lines.push(
+        `      <text x="${hx + hW / 2}" y="${node.y + 16.5}" text-anchor="middle" font-family="${escapeXml(theme.fontFamily)}" font-size="8.8" font-weight="700" fill="${theme.isDark ? "#FDE68A" : "#B45309"}">重点</text>`
+      );
+    }
+
+    // 主标题（中文业务名）+ 英文符号名副标题（使用标准 <text> + <tspan>）
     lines.push(
       `      <text x="${node.x + 14}" y="${node.y + 26}" font-family="${escapeXml(theme.fontFamily)}" font-size="13" font-weight="700" fill="${theme.nodeTitleColor}">${escapeXml(titleText)}`
     );

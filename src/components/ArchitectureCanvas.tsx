@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowDownUp,
@@ -6,18 +6,30 @@ import {
   Database,
   Eye,
   EyeOff,
+  FileCode2,
   Layers,
   Loader2,
   Maximize2,
+  Minimize2,
   Minus,
+  Pencil,
   Plus,
+  RotateCcw,
+  Search,
+  Sparkles,
   X,
 } from "lucide-react";
-import type { GraphLayoutResult, LayoutDirection } from "../layout/elkTypes";
+import type {
+  GraphLayoutResult,
+  LayoutDirection,
+  PositionedNode,
+} from "../layout/elkTypes";
 import { GRAPH_THEMES, type ThemeId } from "../themes/tokens";
 import type {
   ArchitectureViewMode,
   DegradedLanguageNotice,
+  GraphNode,
+  NodeAnnotationPatch,
 } from "../types/graphIr";
 
 interface ArchitectureCanvasProps {
@@ -33,11 +45,29 @@ interface ArchitectureCanvasProps {
   degradedNotices?: DegradedLanguageNotice[];
   hideUtilities: boolean;
   showMiddleware: boolean;
+  searchQuery: string;
+  searchMatchedNodeIds: string[];
+  hiddenNodes: GraphNode[];
+  onChangeSearchQuery: (q: string) => void;
   onChangeDirection: (dir: LayoutDirection) => void;
   onChangeViewMode: (mode: ArchitectureViewMode) => void;
   onToggleUtilities: () => void;
   onToggleMiddleware: () => void;
   onSelectNode: (nodeId: string | null) => void;
+  onSelectEdge: (edgeId: string | null) => void;
+  onUpdateNodeAnnotation: (nodeId: string, patch: NodeAnnotationPatch) => void;
+  onRestoreHiddenNodes: (nodeIds?: string[]) => void;
+}
+
+interface ContextMenuState {
+  node: PositionedNode;
+  x: number;
+  y: number;
+}
+
+interface InlineEditState {
+  node: PositionedNode;
+  value: string;
 }
 
 export function ArchitectureCanvas({
@@ -53,17 +83,30 @@ export function ArchitectureCanvas({
   degradedNotices = [],
   hideUtilities,
   showMiddleware,
+  searchQuery,
+  searchMatchedNodeIds,
+  hiddenNodes,
+  onChangeSearchQuery,
   onChangeDirection,
   onChangeViewMode,
   onToggleUtilities,
   onToggleMiddleware,
   onSelectNode,
+  onSelectEdge,
+  onUpdateNodeAnnotation,
+  onRestoreHiddenNodes,
 }: ArchitectureCanvasProps) {
   const theme = GRAPH_THEMES[themeId];
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const inlineInputRef = useRef<HTMLInputElement | null>(null);
+
   const [scale, setScale] = useState(0.9);
   const [translate, setTranslate] = useState({ x: 32, y: 24 });
   const [dismissNotice, setDismissNotice] = useState(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [inlineEdit, setInlineEdit] = useState<InlineEditState | null>(null);
+  const [hiddenPopoverOpen, setHiddenPopoverOpen] = useState(false);
+  const [searchCursor, setSearchCursor] = useState(0);
 
   const dragStateRef = useRef<{
     dragging: boolean;
@@ -81,9 +124,33 @@ export function ArchitectureCanvas({
     origY: 0,
   });
 
+  const positionedNodeMap = useMemo(() => {
+    const map = new Map<string, PositionedNode>();
+    for (const n of layout?.nodes ?? []) {
+      map.set(n.id, n);
+    }
+    return map;
+  }, [layout]);
+
   useEffect(() => {
     setDismissNotice(false);
   }, [degradedNotices, aggregationNote, layoutError, layout?.fallbackReason]);
+
+  useEffect(() => {
+    setSearchCursor(0);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (inlineEdit && inlineInputRef.current) {
+      inlineInputRef.current.focus();
+      inlineInputRef.current.select();
+    }
+  }, [inlineEdit?.node.id]);
+
+  // 仅当布局尺寸 / 方向变化时自动 Fit View（避免双击改名后画布视角跳动）
+  const layoutFitKey = layout
+    ? `${layout.direction}:${layout.width}:${layout.height}:${layout.lanes.length}`
+    : "";
 
   const fitView = useCallback(() => {
     if (!containerRef.current || !layout) return;
@@ -109,7 +176,33 @@ export function ArchitectureCanvas({
 
   useEffect(() => {
     fitView();
-  }, [fitView]);
+  }, [layoutFitKey]);
+
+  const centerOnNode = useCallback(
+    (nodeId: string) => {
+      const target = positionedNodeMap.get(nodeId);
+      if (!target || !containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      const targetScale = Math.max(scale, 0.95);
+      const cx = target.x + target.width / 2;
+      const cy = target.y + target.height / 2;
+      setScale(Number(targetScale.toFixed(2)));
+      setTranslate({
+        x: Math.round(rect.width / 2 - cx * targetScale),
+        y: Math.round(rect.height / 2 - cy * targetScale),
+      });
+    },
+    [positionedNodeMap, scale]
+  );
+
+  const handleFocusNextSearchMatch = () => {
+    if (searchMatchedNodeIds.length === 0) return;
+    const idx = searchCursor % searchMatchedNodeIds.length;
+    const targetId = searchMatchedNodeIds[idx];
+    centerOnNode(targetId);
+    onSelectNode(targetId);
+    setSearchCursor((prev) => (prev + 1) % searchMatchedNodeIds.length);
+  };
 
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
@@ -121,6 +214,7 @@ export function ArchitectureCanvas({
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
+    setContextMenu(null);
     dragStateRef.current = {
       dragging: true,
       moved: false,
@@ -149,15 +243,84 @@ export function ArchitectureCanvas({
   };
 
   const handleCanvasClick = (e: React.MouseEvent) => {
+    setContextMenu(null);
     if (dragStateRef.current.moved) return;
     const target = e.target as Element | null;
     const nodeGroup = target?.closest("[data-node-id]");
     if (nodeGroup) {
       const nodeId = nodeGroup.getAttribute("data-node-id");
+      onSelectEdge(null);
       onSelectNode(nodeId);
-    } else {
-      onSelectNode(null);
+      return;
     }
+    const edgeGroup = target?.closest("[data-edge-id]");
+    if (edgeGroup) {
+      const edgeId = edgeGroup.getAttribute("data-edge-id");
+      onSelectNode(null);
+      onSelectEdge(edgeId);
+      return;
+    }
+    onSelectNode(null);
+    onSelectEdge(null);
+  };
+
+  const openInlineRename = (node: PositionedNode) => {
+    setContextMenu(null);
+    setInlineEdit({
+      node,
+      value: node.label,
+    });
+  };
+
+  const commitInlineRename = () => {
+    if (!inlineEdit) return;
+    const trimmed = inlineEdit.value.trim();
+    const original = inlineEdit.node.originalLabel ?? inlineEdit.node.label;
+    onUpdateNodeAnnotation(inlineEdit.node.id, {
+      customName: trimmed && trimmed !== original ? trimmed : null,
+    });
+    setInlineEdit(null);
+  };
+
+  const handleDoubleClick = (e: React.MouseEvent) => {
+    const target = e.target as Element | null;
+    const nodeGroup = target?.closest("[data-node-id]");
+    if (!nodeGroup) return;
+    const nodeId = nodeGroup.getAttribute("data-node-id");
+    if (!nodeId) return;
+    const posNode = positionedNodeMap.get(nodeId);
+    if (posNode) {
+      e.stopPropagation();
+      openInlineRename(posNode);
+    }
+  };
+
+  const handleContextMenu = (e: React.MouseEvent) => {
+    const target = e.target as Element | null;
+    const nodeGroup = target?.closest("[data-node-id]");
+    if (!nodeGroup || !containerRef.current) {
+      setContextMenu(null);
+      return;
+    }
+    const nodeId = nodeGroup.getAttribute("data-node-id");
+    if (!nodeId) return;
+    const posNode = positionedNodeMap.get(nodeId);
+    if (!posNode) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const rect = containerRef.current.getBoundingClientRect();
+    const menuW = 196;
+    const menuH = 220;
+    const rawX = e.clientX - rect.left;
+    const rawY = e.clientY - rect.top;
+
+    setContextMenu({
+      node: posNode,
+      x: Math.max(8, Math.min(rect.width - menuW - 8, rawX)),
+      y: Math.max(8, Math.min(rect.height - menuH - 8, rawY)),
+    });
   };
 
   const fallbackNotice = layout?.fallbackReason ?? null;
@@ -177,13 +340,15 @@ export function ArchitectureCanvas({
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
       onClick={handleCanvasClick}
+      onDoubleClick={handleDoubleClick}
+      onContextMenu={handleContextMenu}
       className="relative flex-1 overflow-hidden select-none"
       style={{
         backgroundColor: theme.canvasBg,
         cursor: dragStateRef.current.dragging ? "grabbing" : "grab",
       }}
     >
-      {/* 左上角轻量浮动控制条（PRD 4.2 & F3.2） */}
+      {/* 左上角轻量浮动控制条（PRD 4.2 & F3.2 & F4.1） */}
       <div
         className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1.5 rounded-xl border px-2.5 py-1.5 shadow-sm"
         style={{
@@ -192,6 +357,8 @@ export function ArchitectureCanvas({
           color: theme.ui.textPrimary,
         }}
         onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
       >
         {/* 汇报精简模式 / 工程详细模式切换 */}
         {hasCompactView && (
@@ -302,18 +469,74 @@ export function ArchitectureCanvas({
             : `中间件已隐藏 (${layout?.hiddenMiddlewareCount ?? 0})`}
         </button>
 
+        {/* 节点搜索高亮框 */}
+        <div
+          className="flex items-center gap-1.5 rounded-lg border px-2 py-1"
+          style={{
+            borderColor: searchQuery
+              ? theme.layers.presentation.accent
+              : theme.ui.border,
+            backgroundColor: theme.ui.pageBg,
+          }}
+        >
+          <Search
+            className="h-3.5 w-3.5 shrink-0"
+            style={{ color: theme.ui.textSecondary }}
+          />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => onChangeSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                handleFocusNextSearchMatch();
+              }
+            }}
+            placeholder="搜索节点定位..."
+            className="w-28 bg-transparent text-xs outline-none sm:w-36"
+            style={{ color: theme.ui.textPrimary }}
+          />
+          {searchQuery && (
+            <>
+              <button
+                type="button"
+                onClick={handleFocusNextSearchMatch}
+                className="rounded px-1 font-mono text-[10px] font-semibold hover:opacity-80"
+                style={{
+                  backgroundColor: theme.ui.surfaceMuted,
+                  color:
+                    searchMatchedNodeIds.length > 0
+                      ? theme.layers.presentation.accent
+                      : theme.ui.textSecondary,
+                }}
+                title="按回车或点击定位下一个匹配节点"
+              >
+                {searchMatchedNodeIds.length} 项
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeSearchQuery("")}
+                className="rounded p-0.5 hover:opacity-75"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </>
+          )}
+        </div>
+
         {layoutLoading && (
           <span
             className="inline-flex items-center gap-1 text-xs"
             style={{ color: theme.ui.textSecondary }}
           >
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ELK Worker 排版中...
+            ELK 排版中...
           </span>
         )}
       </div>
 
-      {/* 顶部降级与聚合收敛友好提示条（PRD F2.3 & 5.2） */}
+      {/* 顶部降级与聚合收敛友好提示条 */}
       {showBanner && (
         <div
           className="absolute top-14 left-3 z-10 flex max-w-2xl items-start gap-2 rounded-xl border border-amber-300 bg-amber-50/95 px-3 py-2 text-xs text-amber-900 shadow-sm"
@@ -357,6 +580,148 @@ export function ArchitectureCanvas({
         dangerouslySetInnerHTML={{ __html: svgMarkup }}
       />
 
+      {/* 双击节点就地改名输入框（F4.3 30 秒汇报微调） */}
+      {inlineEdit && (
+        <div
+          className="absolute z-30 rounded-xl border p-2 shadow-lg"
+          style={{
+            left: Math.max(12, translate.x + inlineEdit.node.x * scale),
+            top: Math.max(60, translate.y + inlineEdit.node.y * scale),
+            width: Math.max(224, inlineEdit.node.width * scale),
+            backgroundColor: theme.ui.surfaceBg,
+            borderColor: theme.layers.presentation.accent,
+            color: theme.ui.textPrimary,
+          }}
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
+          <input
+            ref={inlineInputRef}
+            type="text"
+            value={inlineEdit.value}
+            onChange={(e) =>
+              setInlineEdit({ ...inlineEdit, value: e.target.value })
+            }
+            onBlur={commitInlineRename}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitInlineRename();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setInlineEdit(null);
+              }
+            }}
+            placeholder="输入中文业务名（留空还原原名）"
+            className="w-full rounded-md border px-2 py-1 text-xs font-bold outline-none"
+            style={{
+              borderColor: theme.ui.border,
+              backgroundColor: theme.ui.pageBg,
+              color: theme.ui.textPrimary,
+            }}
+          />
+          <div
+            className="mt-1 flex items-center justify-between text-[10px]"
+            style={{ color: theme.ui.textSecondary }}
+          >
+            <span className="truncate font-mono">
+              原符号：{inlineEdit.node.originalLabel ?? inlineEdit.node.qualifiedName}
+            </span>
+            <span className="ml-2 shrink-0">Enter 保存 · Esc 取消</span>
+          </div>
+        </div>
+      )}
+
+      {/* 右键节点上下文菜单（F4.3：隐藏 / 折叠子节点 / 重点高亮 / 重命名 / 溯源） */}
+      {contextMenu && (
+        <div
+          className="absolute z-30 w-48 rounded-xl border p-1.5 text-xs shadow-xl"
+          style={{
+            left: contextMenu.x,
+            top: contextMenu.y,
+            backgroundColor: theme.ui.surfaceBg,
+            borderColor: theme.ui.border,
+            color: theme.ui.textPrimary,
+          }}
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div
+            className="mb-1 truncate border-b px-2 py-1 text-[11px] font-bold"
+            style={{
+              borderColor: theme.ui.border,
+              color: theme.ui.textSecondary,
+            }}
+          >
+            {contextMenu.node.label}
+          </div>
+          <button
+            type="button"
+            onClick={() => openInlineRename(contextMenu.node)}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:opacity-80"
+            style={{ backgroundColor: "transparent" }}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            修改中文业务名
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onUpdateNodeAnnotation(contextMenu.node.id, {
+                highlighted: !contextMenu.node.highlighted,
+              });
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:opacity-80"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+            {contextMenu.node.highlighted ? "取消高亮重点" : "设为高亮重点节点"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onUpdateNodeAnnotation(contextMenu.node.id, {
+                collapsed: !contextMenu.node.collapsed,
+              });
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:opacity-80"
+          >
+            <Minimize2 className="h-3.5 w-3.5" />
+            {contextMenu.node.collapsed ? "展开下游子节点" : "折叠下游子节点"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onUpdateNodeAnnotation(contextMenu.node.id, { hidden: true });
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-red-600 transition hover:opacity-80"
+          >
+            <EyeOff className="h-3.5 w-3.5" />
+            隐藏此节点
+          </button>
+          <div
+            className="my-1 h-px"
+            style={{ backgroundColor: theme.ui.border }}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              onSelectEdge(null);
+              onSelectNode(contextMenu.node.id);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:opacity-80"
+          >
+            <FileCode2 className="h-3.5 w-3.5" />
+            查看源码溯源
+          </button>
+        </div>
+      )}
+
       {/* 右下角画布操控胶囊 */}
       <div
         className="absolute right-4 bottom-4 z-10 flex items-center gap-1 rounded-xl border px-2 py-1 shadow-sm"
@@ -366,6 +731,7 @@ export function ArchitectureCanvas({
           color: theme.ui.textPrimary,
         }}
         onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
       >
         <button
           type="button"
@@ -405,16 +771,105 @@ export function ArchitectureCanvas({
         </button>
       </div>
 
-      {/* 底部轻提示 */}
+      {/* 底部左下角：已隐藏节点恢复角标 + 轻操作提示 */}
       <div
-        className="pointer-events-none absolute bottom-4 left-4 rounded-lg border px-3 py-1.5 text-[11px]"
-        style={{
-          backgroundColor: theme.ui.surfaceBg,
-          borderColor: theme.ui.border,
-          color: theme.ui.textSecondary,
-        }}
+        className="absolute bottom-4 left-4 z-10 flex items-center gap-2"
+        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
       >
-        滚轮缩放 · 拖拽画布平移 · 点击任意纯矢量节点查看稳定 ID 与源码溯源
+        {hiddenNodes.length > 0 && (
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setHiddenPopoverOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-sm transition hover:opacity-90"
+              style={{
+                backgroundColor: theme.ui.accentBg,
+                borderColor: theme.ui.accentBg,
+                color: theme.ui.accentText,
+              }}
+            >
+              <EyeOff className="h-3.5 w-3.5" />
+              已隐藏 ({hiddenNodes.length})
+            </button>
+
+            {hiddenPopoverOpen && (
+              <div
+                className="absolute bottom-10 left-0 w-72 rounded-xl border p-2.5 text-xs shadow-xl"
+                style={{
+                  backgroundColor: theme.ui.surfaceBg,
+                  borderColor: theme.ui.border,
+                  color: theme.ui.textPrimary,
+                }}
+              >
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="font-bold">
+                    已隐藏节点 ({hiddenNodes.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRestoreHiddenNodes();
+                      setHiddenPopoverOpen(false);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold hover:opacity-80"
+                    style={{
+                      backgroundColor: theme.ui.surfaceMuted,
+                      color: theme.layers.presentation.accent,
+                    }}
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    全部恢复
+                  </button>
+                </div>
+                <div className="max-h-48 space-y-1 overflow-y-auto">
+                  {hiddenNodes.map((hn) => (
+                    <div
+                      key={hn.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5"
+                      style={{
+                        borderColor: theme.ui.border,
+                        backgroundColor: theme.ui.pageBg,
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold">{hn.label}</div>
+                        <div
+                          className="truncate font-mono text-[10px]"
+                          style={{ color: theme.ui.textSecondary }}
+                        >
+                          {hn.qualifiedName}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onRestoreHiddenNodes([hn.id])}
+                        className="shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium hover:opacity-80"
+                        style={{
+                          borderColor: theme.ui.border,
+                          backgroundColor: theme.ui.surfaceBg,
+                        }}
+                      >
+                        恢复
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div
+          className="pointer-events-none rounded-lg border px-3 py-1.5 text-[11px]"
+          style={{
+            backgroundColor: theme.ui.surfaceBg,
+            borderColor: theme.ui.border,
+            color: theme.ui.textSecondary,
+          }}
+        >
+          双击节点改中文名 · 右键隐藏/折叠/高亮 · 点击节点或连线溯源
+        </div>
       </div>
     </div>
   );

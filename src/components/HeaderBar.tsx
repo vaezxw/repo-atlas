@@ -1,9 +1,9 @@
 import {
   ArrowLeft,
-  FolderOpen,
   FileCode2,
+  FileDown,
   FileImage,
-  Globe,
+  FolderOpen,
   Layers,
   LayoutDashboard,
   Palette,
@@ -29,7 +29,7 @@ interface HeaderBarProps {
   onRescan?: () => void;
   onExportSvg: () => void;
   onExportPng: () => void;
-  onExportHtml: () => void;
+  onOpenExportModal: () => void;
   onOpenFolder?: () => void;
 }
 
@@ -47,7 +47,7 @@ export function HeaderBar({
   onRescan,
   onExportSvg,
   onExportPng,
-  onExportHtml,
+  onOpenExportModal,
   onOpenFolder,
 }: HeaderBarProps) {
   const theme = GRAPH_THEMES[themeId];
@@ -274,16 +274,17 @@ export function HeaderBar({
             <button
               type="button"
               disabled={exportBusy}
-              onClick={onExportHtml}
+              onClick={onOpenExportModal}
               className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition hover:opacity-90 disabled:opacity-50"
               style={{
                 backgroundColor: theme.ui.accentBg,
                 color: theme.ui.accentText,
               }}
-              title="导出零外网 CDN 依赖的单文件离线 HTML 汇报页"
+              title="打开汇报导出弹窗：支持 Markdown / 离线 HTML / 纯矢量 SVG / 2x PNG / 复制 Mermaid"
+              data-testid="header-export-report-cta"
             >
-              <Globe className="h-3.5 w-3.5" />
-              导出离线 HTML
+              <FileDown className="h-3.5 w-3.5" />
+              导出汇报文档
             </button>
           </div>
         ) : (

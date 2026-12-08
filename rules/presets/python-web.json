@@ -41,6 +41,30 @@
       ]
     },
     {
+      "id": "django",
+      "displayName": "Django",
+      "category": "web-backend",
+      "defaultLayer": "interface",
+      "detect": {
+        "manifestFiles": ["pyproject.toml", "requirements.txt", "manage.py"],
+        "dependencies": ["django", "Django"],
+        "importPrefixes": ["django"],
+        "fileGlobs": ["**/settings.py", "**/urls.py", "manage.py"]
+      },
+      "entryPointPatterns": [
+        {
+          "kind": "httpApi",
+          "matchType": "filePath",
+          "patterns": ["**/urls.py", "**/views.py", "**/views/*.py"]
+        },
+        {
+          "kind": "cliCommand",
+          "matchType": "filePath",
+          "patterns": ["manage.py"]
+        }
+      ]
+    },
+    {
       "id": "sqlalchemy",
       "displayName": "SQLAlchemy",
       "category": "orm",

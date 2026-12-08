@@ -23,6 +23,64 @@
       ]
     },
     {
+      "id": "vue",
+      "displayName": "Vue",
+      "category": "ui",
+      "defaultLayer": "presentation",
+      "detect": {
+        "manifestFiles": ["package.json"],
+        "dependencies": ["vue", "@vue/runtime-core"],
+        "importPrefixes": ["vue", "@vue/"]
+      },
+      "entryPointPatterns": [
+        {
+          "kind": "frontendPage",
+          "matchType": "filePath",
+          "patterns": [
+            "src/pages/**/*.vue",
+            "src/views/**/*.vue",
+            "src/App.vue",
+            "pages/**/*.vue"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "nextjs",
+      "displayName": "Next.js",
+      "category": "ui",
+      "defaultLayer": "presentation",
+      "detect": {
+        "manifestFiles": ["package.json", "next.config.js", "next.config.mjs", "next.config.ts"],
+        "dependencies": ["next"],
+        "importPrefixes": ["next", "next/"]
+      },
+      "entryPointPatterns": [
+        {
+          "kind": "frontendPage",
+          "matchType": "filePath",
+          "patterns": [
+            "app/**/page.tsx",
+            "app/**/page.jsx",
+            "pages/**/*.tsx",
+            "pages/**/*.jsx",
+            "src/app/**/page.tsx",
+            "src/pages/**/*.tsx"
+          ]
+        },
+        {
+          "kind": "httpApi",
+          "matchType": "filePath",
+          "patterns": [
+            "app/api/**/route.ts",
+            "pages/api/**/*.ts",
+            "src/app/api/**/route.ts",
+            "src/pages/api/**/*.ts"
+          ]
+        }
+      ]
+    },
+    {
       "id": "nestjs",
       "displayName": "NestJS",
       "category": "web-backend",
@@ -59,6 +117,51 @@
       ]
     },
     {
+      "id": "fastify",
+      "displayName": "Fastify",
+      "category": "web-backend",
+      "defaultLayer": "interface",
+      "detect": {
+        "manifestFiles": ["package.json"],
+        "dependencies": ["fastify"],
+        "importPrefixes": ["fastify"]
+      },
+      "entryPointPatterns": [
+        {
+          "kind": "httpApi",
+          "matchType": "callExpression",
+          "patterns": [
+            "app.get",
+            "app.post",
+            "app.put",
+            "app.delete",
+            "fastify.get",
+            "fastify.post",
+            "server.get",
+            "server.post"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "koa",
+      "displayName": "Koa",
+      "category": "web-backend",
+      "defaultLayer": "interface",
+      "detect": {
+        "manifestFiles": ["package.json"],
+        "dependencies": ["koa", "@koa/router", "koa-router"],
+        "importPrefixes": ["koa", "@koa/"]
+      },
+      "entryPointPatterns": [
+        {
+          "kind": "httpApi",
+          "matchType": "callExpression",
+          "patterns": ["router.get", "router.post", "router.put", "router.delete", "app.use"]
+        }
+      ]
+    },
+    {
       "id": "prisma",
       "displayName": "Prisma ORM",
       "category": "orm",
@@ -71,7 +174,7 @@
     }
   ],
   "layerHints": {
-    "presentation": ["pages", "views", "components", "ui", "layouts", "screens", "web"],
+    "presentation": ["pages", "views", "components", "ui", "layouts", "screens", "web", "app"],
     "interface": ["api", "routes", "router", "controllers", "handlers", "gateway", "middleware"],
     "business": ["services", "domain", "core", "engine", "usecases", "modules", "store", "workflows"],
     "infrastructure": ["db", "database", "prisma", "repositories", "dao", "infra", "storage", "cache", "clients"]

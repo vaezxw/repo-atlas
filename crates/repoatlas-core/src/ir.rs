@@ -24,6 +24,9 @@ pub struct ProjectGraphIR {
     pub entry_points: Vec<EntryPoint>,
     /// V1.5 业务状态流转图预留扩展位（M1 提取状态枚举与联合类型元数据）。
     pub state_machines: Vec<StateMachine>,
+    /// M2 调用链追踪事实明细（含跨文件调用、基础设施/外部调用、噪声调用及动态/未解析边界调用）。
+    #[serde(default)]
+    pub call_relations: Vec<CallRelation>,
     pub warnings: Vec<String>,
 }
 
@@ -215,6 +218,12 @@ impl NodeKind {
 pub struct GraphNode {
     pub id: String,
     pub label: String,
+    /// 原始静态提取名称（当用户自定义中文业务名后保留用于小号副标签与恢复默认）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_label: Option<String>,
+    /// 用户本地持久化的自定义中文业务名（仅存于应用本地数据目录，绝不污染目标仓库）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_name: Option<String>,
     pub qualified_name: String,
     pub kind: NodeKind,
     pub layer: LayerKind,
@@ -226,6 +235,15 @@ pub struct GraphNode {
     pub source_locations: Vec<SourceLocation>,
     pub tags: Vec<String>,
     pub is_utility: bool,
+    /// 用户本地持久化状态：隐藏节点。
+    #[serde(default)]
+    pub hidden: bool,
+    /// 用户本地持久化状态：折叠子节点。
+    #[serde(default)]
+    pub collapsed: bool,
+    /// 用户本地持久化状态：重点高亮节点。
+    #[serde(default)]
+    pub highlighted: bool,
 }
 
 /// 依赖边语义类型。
@@ -286,6 +304,35 @@ pub struct EntryPoint {
     pub method: Option<String>,
     pub route_or_target: Option<String>,
     pub node_id: String,
+    /// 按业务目录推导的分组名（供调用流程图左栏按模块分组展示）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_group: Option<String>,
+    /// 从源码 JSDoc / Docstring / 注释首行提取的中文职责摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_summary: Option<String>,
+    pub location: SourceLocation,
+}
+
+/// 单条静态调用关系事实（用于 F3.3 按入口构建 1~4 层调用流程图与时序图）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CallRelation {
+    pub id: String,
+    pub source_node_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_node_id: Option<String>,
+    pub callee_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<String>,
+    pub edge_kind: EdgeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub is_noise: bool,
+    #[serde(default)]
+    pub is_unresolved: bool,
+    #[serde(default)]
+    pub is_dynamic: bool,
     pub location: SourceLocation,
 }
 

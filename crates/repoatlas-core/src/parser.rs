@@ -82,13 +82,17 @@ pub struct DefinedSymbol {
     pub is_exported: bool,
 }
 
-/// 文件内提取的调用点（用于跨文件调用边解析）。
+/// 文件内提取的调用点（用于跨文件调用边与 F3.3 调用链追踪）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedCallSite {
     /// 可选接收者（如 `orderService.create` 中的 `orderService`）。
     pub receiver: Option<String>,
     /// 被调用的函数或方法名（如 `create` 或 `runOrder`）。
     pub callee: String,
+    /// 是否属于默认噪声调用（logger/console、简单 getter/setter、基础格式化/内建工具）。
+    pub is_noise: bool,
+    /// 是否属于动态反射/回调调用（如 Reflect.apply / getattr / callback）。
+    pub is_dynamic: bool,
     pub start_line: usize,
     pub end_line: usize,
 }
@@ -321,22 +325,83 @@ fn join_http_routes(prefix: &str, sub: &str) -> String {
     }
 }
 
-fn is_noise_callee(receiver: Option<&str>, callee: &str) -> bool {
+/// 判断某次调用是否属于应被默认去噪的调用（logger/console、简单 getter/setter、基础格式化与语言内建函数）。
+pub fn is_noise_callee(receiver: Option<&str>, callee: &str) -> bool {
+    let lower_c = callee.to_ascii_lowercase();
     if let Some(recv) = receiver {
         let lower_r = recv.to_ascii_lowercase();
         if matches!(
             lower_r.as_str(),
-            "console" | "logger" | "log" | "logging" | "math" | "json" | "object" | "array" | "promise" | "date" | "window" | "document" | "path" | "os" | "sys"
+            "console"
+                | "logger"
+                | "log"
+                | "logging"
+                | "winston"
+                | "pino"
+                | "math"
+                | "json"
+                | "object"
+                | "array"
+                | "promise"
+                | "date"
+                | "number"
+                | "string"
+                | "window"
+                | "document"
+                | "path"
+                | "os"
+                | "sys"
+                | "fmt"
+                | "formatter"
+                | "formatters"
         ) {
             return true;
         }
+        if lower_r.ends_with("logger") || lower_r.ends_with("log") {
+            return true;
+        }
+        // 简单本地 getter / setter
+        if (lower_r == "this" || lower_r == "self")
+            && matches!(
+                lower_c.as_str(),
+                "getid" | "getname" | "getvalue" | "setvalue" | "getkey" | "getstate" | "setstate"
+            )
+        {
+            return true;
+        }
     }
+
+    if lower_c.starts_with("format")
+        && matches!(
+            lower_c.as_str(),
+            "format"
+                | "formatdate"
+                | "formattime"
+                | "formatdatetime"
+                | "formatnumber"
+                | "formatcurrency"
+                | "formatmoney"
+                | "formatprice"
+                | "formatstring"
+                | "formatjson"
+                | "format_date"
+                | "format_time"
+                | "format_money"
+                | "format_price"
+                | "format_currency"
+        )
+    {
+        return true;
+    }
+
     matches!(
         callee,
         "require"
             | "import"
             | "console"
             | "print"
+            | "debug"
+            | "trace"
             | "len"
             | "str"
             | "int"
@@ -364,6 +429,14 @@ fn is_noise_callee(receiver: Option<&str>, callee: &str) -> bool {
             | "replace"
             | "toString"
             | "valueOf"
+            | "toFixed"
+            | "toISOString"
+            | "toLocaleString"
+            | "toLowerCase"
+            | "toUpperCase"
+            | "stringify"
+            | "parseInt"
+            | "parseFloat"
             | "hasOwnProperty"
             | "setTimeout"
             | "setInterval"
@@ -373,6 +446,98 @@ fn is_noise_callee(receiver: Option<&str>, callee: &str) -> bool {
             | "useMemo"
             | "useCallback"
             | "useRef"
+            | "getId"
+            | "getName"
+            | "getValue"
+            | "setValue"
+            | "getTime"
+            | "getFullYear"
+    )
+}
+
+/// 判断是否属于动态反射 / 回调调用（静态分析应诚实标注虚线边界，不虚构下文）。
+pub fn is_dynamic_callee(receiver: Option<&str>, callee: &str) -> bool {
+    let lower_c = callee.to_ascii_lowercase();
+    if let Some(recv) = receiver {
+        let lower_r = recv.to_ascii_lowercase();
+        if lower_r == "reflect"
+            || lower_r == "importlib"
+            || lower_r == "eventemitter"
+            || lower_r.ends_with("emitter")
+            || lower_r.ends_with("bus")
+        {
+            return true;
+        }
+    }
+    matches!(
+        lower_c.as_str(),
+        "eval"
+            | "getattr"
+            | "setattr"
+            | "import_module"
+            | "__import__"
+            | "callback"
+            | "cb"
+            | "onsuccess"
+            | "onerror"
+            | "oncomplete"
+            | "dispatchevent"
+            | "emit"
+            | "invoke"
+            | "apply"
+    )
+}
+
+/// 过滤明显属于语言语法/基础操作符而不应作为业务调用图节点展示的超低级调用。
+fn is_ignorable_builtin_call(receiver: Option<&str>, callee: &str) -> bool {
+    if receiver.is_none()
+        && matches!(
+            callee,
+            "require"
+                | "import"
+                | "len"
+                | "str"
+                | "int"
+                | "float"
+                | "bool"
+                | "dict"
+                | "list"
+                | "set"
+                | "tuple"
+                | "range"
+                | "enumerate"
+                | "isinstance"
+                | "super"
+                | "type"
+                | "useState"
+                | "useEffect"
+                | "useMemo"
+                | "useCallback"
+                | "useRef"
+                | "setTimeout"
+                | "setInterval"
+                | "clearTimeout"
+        )
+    {
+        return true;
+    }
+    matches!(
+        callee,
+        "map"
+            | "filter"
+            | "reduce"
+            | "forEach"
+            | "push"
+            | "pop"
+            | "slice"
+            | "join"
+            | "split"
+            | "trim"
+            | "replace"
+            | "toLowerCase"
+            | "toUpperCase"
+            | "hasOwnProperty"
+            | "valueOf"
     )
 }
 
@@ -779,6 +944,31 @@ fn extract_nestjs_method_routes(
                 start_line: method_node.start_position().row + 1,
                 end_line: method_node.end_position().row + 1,
             });
+            continue;
+        }
+
+        // 检测定时任务装饰器：@Cron(...) / @Interval(...) / @Timeout(...) / @Scheduled(...)
+        if raw.starts_with("@Cron")
+            || raw.starts_with("@Interval")
+            || raw.starts_with("@Timeout")
+            || raw.starts_with("@Scheduled")
+        {
+            let expr = extract_first_quoted_substring(&raw)
+                .unwrap_or_else(|| method_name.to_string());
+            let display_name = match &doc {
+                Some(d) => format!("CRON {expr} · {d}"),
+                None => format!("CRON {expr} · {method_name}"),
+            };
+            facts.entry_points.push(ExtractedEntryPoint {
+                qualified_name: format!("cron.{method_name}"),
+                name: display_name,
+                kind: EntryPointKind::CronJob,
+                method: Some("CRON".to_string()),
+                route_or_target: Some(expr),
+                doc_comment: doc.clone(),
+                start_line: method_node.start_position().row + 1,
+                end_line: method_node.end_position().row + 1,
+            });
         }
     }
 }
@@ -842,6 +1032,66 @@ fn handle_ts_call_expression(node: Node<'_>, bytes: &[u8], facts: &mut ParsedFil
         }
     }
 
+    // 2.1 定时任务注册（node-cron / node-schedule：cron.schedule('0 * * * *', ...)）
+    let lower_fn = func_text.to_ascii_lowercase();
+    if lower_fn.ends_with("cron.schedule")
+        || lower_fn.ends_with("nodecron.schedule")
+        || lower_fn.ends_with("schedule.schedulejob")
+        || lower_fn.ends_with("scheduler.addjob")
+    {
+        let expr = node
+            .child_by_field_name("arguments")
+            .and_then(|args| first_string_argument(args, bytes))
+            .unwrap_or_else(|| "scheduled-task".to_string());
+        let doc = node
+            .parent()
+            .and_then(|p| find_preceding_comment(p, bytes));
+        let name = match &doc {
+            Some(d) => format!("CRON {expr} · {d}"),
+            None => format!("CRON {expr}"),
+        };
+        facts.entry_points.push(ExtractedEntryPoint {
+            qualified_name: format!("cron.js.{expr}.{start_line}"),
+            name,
+            kind: EntryPointKind::CronJob,
+            method: Some("CRON".to_string()),
+            route_or_target: Some(expr),
+            doc_comment: doc,
+            start_line,
+            end_line,
+        });
+        return;
+    }
+
+    // 2.2 CLI 命令注册（commander / yargs / cac：program.command('sync')）
+    if lower_fn.ends_with("program.command")
+        || lower_fn.ends_with("cli.command")
+        || lower_fn.ends_with("yargs.command")
+    {
+        if let Some(args) = node.child_by_field_name("arguments") {
+            if let Some(cmd) = first_string_argument(args, bytes) {
+                let doc = node
+                    .parent()
+                    .and_then(|p| find_preceding_comment(p, bytes));
+                let name = match &doc {
+                    Some(d) => format!("CLI {cmd} · {d}"),
+                    None => format!("CLI {cmd}"),
+                };
+                facts.entry_points.push(ExtractedEntryPoint {
+                    qualified_name: format!("cli.js.{cmd}"),
+                    name,
+                    kind: EntryPointKind::CliCommand,
+                    method: Some("CLI".to_string()),
+                    route_or_target: Some(cmd),
+                    doc_comment: doc,
+                    start_line,
+                    end_line,
+                });
+                return;
+            }
+        }
+    }
+
     // 3. axios / fetch 外部 HTTP 调用特征
     if let Some((http_method, target)) = extract_ts_http_call(func_text, node, bytes) {
         facts.http_calls.push(ExtractedHttpCall {
@@ -853,14 +1103,16 @@ fn handle_ts_call_expression(node: Node<'_>, bytes: &[u8], facts: &mut ParsedFil
         return;
     }
 
-    // 4. 一般函数/方法调用点（供跨文件调用边解析）
+    // 4. 一般函数/方法调用点（供跨文件调用边与 F3.3 调用链构建器使用，保留噪声与动态标记）
     match func_node.kind() {
         "identifier" => {
             let callee = node_text(func_node, bytes).trim();
-            if !callee.is_empty() && !is_noise_callee(None, callee) {
+            if !callee.is_empty() && !is_ignorable_builtin_call(None, callee) {
                 facts.call_sites.push(ExtractedCallSite {
                     receiver: None,
                     callee: callee.to_string(),
+                    is_noise: is_noise_callee(None, callee),
+                    is_dynamic: is_dynamic_callee(None, callee),
                     start_line,
                     end_line,
                 });
@@ -874,10 +1126,12 @@ fn handle_ts_call_expression(node: Node<'_>, bytes: &[u8], facts: &mut ParsedFil
                 let recv = node_text(obj, bytes).trim();
                 let callee = node_text(prop, bytes).trim();
                 let root_recv = recv.split('.').next().unwrap_or(recv);
-                if !callee.is_empty() && !is_noise_callee(Some(root_recv), callee) {
+                if !callee.is_empty() && !is_ignorable_builtin_call(Some(root_recv), callee) {
                     facts.call_sites.push(ExtractedCallSite {
                         receiver: Some(root_recv.to_string()),
                         callee: callee.to_string(),
+                        is_noise: is_noise_callee(Some(root_recv), callee),
+                        is_dynamic: is_dynamic_callee(Some(root_recv), callee),
                         start_line,
                         end_line,
                     });
@@ -1373,6 +1627,54 @@ fn extract_python_route_entry(
                 start_line: node.start_position().row + 1,
                 end_line: node.end_position().row + 1,
             });
+            continue;
+        }
+
+        // Python 定时任务装饰器（APScheduler / Celery / FastAPI repeat_every）
+        if lower.contains("scheduled_job")
+            || lower.contains("periodic_task")
+            || lower.contains("repeat_every")
+            || lower.contains(".task")
+            || lower.contains("shared_task")
+            || lower.starts_with("@scheduled")
+        {
+            let symbol = fn_name.clone().unwrap_or_else(|| "scheduled_job".to_string());
+            let expr = extract_first_quoted_substring(raw).unwrap_or_else(|| symbol.clone());
+            let display = match &fn_doc {
+                Some(doc) => format!("CRON {expr} · {doc}"),
+                None => format!("CRON {expr} · {symbol}"),
+            };
+            facts.entry_points.push(ExtractedEntryPoint {
+                qualified_name: format!("py.cron.{symbol}"),
+                name: display,
+                kind: EntryPointKind::CronJob,
+                method: Some("CRON".to_string()),
+                route_or_target: Some(expr),
+                doc_comment: fn_doc.clone(),
+                start_line: node.start_position().row + 1,
+                end_line: node.end_position().row + 1,
+            });
+            continue;
+        }
+
+        // Python CLI 命令装饰器（Click / Typer）
+        if lower.contains(".command") {
+            let symbol = fn_name.clone().unwrap_or_else(|| "cli_command".to_string());
+            let cmd = extract_first_quoted_substring(raw).unwrap_or_else(|| symbol.clone());
+            let display = match &fn_doc {
+                Some(doc) => format!("CLI {cmd} · {doc}"),
+                None => format!("CLI {cmd}"),
+            };
+            facts.entry_points.push(ExtractedEntryPoint {
+                qualified_name: format!("py.cli.{symbol}"),
+                name: display,
+                kind: EntryPointKind::CliCommand,
+                method: Some("CLI".to_string()),
+                route_or_target: Some(cmd),
+                doc_comment: fn_doc.clone(),
+                start_line: node.start_position().row + 1,
+                end_line: node.end_position().row + 1,
+            });
         }
     }
 }
@@ -1449,14 +1751,16 @@ fn handle_python_call(node: Node<'_>, bytes: &[u8], facts: &mut ParsedFileFacts)
         }
     }
 
-    // 3. 一般调用点
+    // 3. 一般调用点（保留噪声与动态标记供 F3.3 调用链构建器过滤/标注）
     match func_node.kind() {
         "identifier" => {
             let callee = node_text(func_node, bytes).trim();
-            if !callee.is_empty() && !is_noise_callee(None, callee) {
+            if !callee.is_empty() && !is_ignorable_builtin_call(None, callee) {
                 facts.call_sites.push(ExtractedCallSite {
                     receiver: None,
                     callee: callee.to_string(),
+                    is_noise: is_noise_callee(None, callee),
+                    is_dynamic: is_dynamic_callee(None, callee),
                     start_line,
                     end_line,
                 });
@@ -1470,10 +1774,12 @@ fn handle_python_call(node: Node<'_>, bytes: &[u8], facts: &mut ParsedFileFacts)
                 let recv = node_text(obj, bytes).trim();
                 let callee = node_text(attr, bytes).trim();
                 let root_recv = recv.split('.').next().unwrap_or(recv);
-                if !callee.is_empty() && !is_noise_callee(Some(root_recv), callee) {
+                if !callee.is_empty() && !is_ignorable_builtin_call(Some(root_recv), callee) {
                     facts.call_sites.push(ExtractedCallSite {
                         receiver: Some(root_recv.to_string()),
                         callee: callee.to_string(),
+                        is_noise: is_noise_callee(Some(root_recv), callee),
+                        is_dynamic: is_dynamic_callee(Some(root_recv), callee),
                         start_line,
                         end_line,
                     });

@@ -328,6 +328,8 @@ export class ElkLayoutWorkerClient {
       nodes: active.nodes.map((n) => ({
         id: n.id,
         label: n.label,
+        originalLabel: n.originalLabel,
+        customName: n.customName,
         qualifiedName: n.qualifiedName,
         kind: n.kind,
         layer: n.layer,
@@ -335,6 +337,9 @@ export class ElkLayoutWorkerClient {
         fileCount: n.fileCount,
         lineCount: n.lineCount,
         isUtility: n.isUtility,
+        hidden: n.hidden,
+        collapsed: n.collapsed,
+        highlighted: n.highlighted,
       })),
       edges: active.edges.map((e) => ({
         id: e.id,

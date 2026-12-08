@@ -1,27 +1,43 @@
 pub mod aggregator;
+pub mod annotations;
 pub mod demo;
 pub mod discovery;
+pub mod flow;
 pub mod infra;
 pub mod ir;
 pub mod parser;
 pub mod scanner;
+pub mod source_trace;
 pub mod stable_id;
 pub mod tsconfig;
 
+pub use annotations::{
+    annotation_file_path, apply_annotations_to_ir, load_project_annotations,
+    restore_hidden_annotations, save_project_annotations, upsert_node_annotation, NodeAnnotation,
+    NodeAnnotationPatch, ProjectAnnotations,
+};
 pub use demo::build_demo_graph_ir;
 pub use discovery::{
     classify_extension_language, detect_lightweight_stack, detect_root_markers, discover_projects,
     inspect_single_project, is_monorepo_root, DiscoveryOptions,
 };
+pub use flow::{
+    build_call_flow, CallFlowEdge, CallFlowGraph, CallFlowNode, CallFlowNodeKind, CallFlowOptions,
+    SequenceMessage, SequenceParticipant,
+};
 pub use infra::{InfraCategory, InfraScanner};
 pub use ir::{
-    ArchitectureLayer, CompactGraphView, DegradedLanguageNotice, DirectoryHotspot,
+    ArchitectureLayer, CallRelation, CompactGraphView, DegradedLanguageNotice, DirectoryHotspot,
     DiscoveredProject, DiscoveryResult, EdgeKind, EntryPoint, EntryPointKind, GraphEdge, GraphNode,
     LanguageShare, LanguageStat, LayerKind, NodeKind, ProjectGraphIR, ProjectSummary,
     SourceLocation, StateMachine, StateTransition, GRAPH_IR_SCHEMA_VERSION,
 };
-pub use parser::{parse_source_file, ParsedFileFacts, SourceLanguage};
+pub use parser::{is_dynamic_callee, is_noise_callee, parse_source_file, ParsedFileFacts, SourceLanguage};
 pub use scanner::{scan_project, scan_project_with_options, ScanError, ScanOptions};
+pub use source_trace::{
+    build_source_trace_detail, resolve_safe_source_path, SourceLocationDetail, SourceTraceDetail,
+    TraceEdgeSummary,
+};
 pub use stable_id::{
     clean_display_path, compute_project_hash, normalize_relative_path, normalize_root_path,
     stable_edge_id, stable_entry_id, stable_node_id,
@@ -610,6 +626,361 @@ def process_order():
             "E:\\code discovery took {}ms (target < 2000ms)",
             res.elapsed_ms
         );
+    }
+
+    #[test]
+    fn m2_extracts_http_page_cron_cli_entries_and_traces_1_to_4_depths_with_noise_cycle_and_unresolved() {
+        let dir = create_temp_project_dir("m2_flow_suite");
+        fs::create_dir_all(dir.join("src/pages")).unwrap();
+        fs::create_dir_all(dir.join("src/controllers")).unwrap();
+        fs::create_dir_all(dir.join("src/services")).unwrap();
+        fs::create_dir_all(dir.join("src/repo")).unwrap();
+        fs::create_dir_all(dir.join("src/jobs")).unwrap();
+        fs::create_dir_all(dir.join("src/cli")).unwrap();
+
+        // 1. 前端页面入口
+        fs::write(
+            dir.join("src/pages/CheckoutPage.tsx"),
+            "// 结账确认页面\nexport function CheckoutPage() { return <div>checkout</div>; }\n",
+        )
+        .unwrap();
+
+        // 2. HTTP API 入口 + 噪声调用(logger.info / console.log / formatDate) + 调用 ServiceA
+        fs::write(
+            dir.join("src/controllers/orderApi.ts"),
+            r#"import { Router } from 'express';
+import { placeOrder } from '../services/orderService';
+
+const router = Router();
+
+/** 提交订单核心接口 */
+router.post('/api/v1/orders', (req, res) => {
+  logger.info('receive order');
+  console.log('debug payload');
+  formatDate(new Date());
+  return placeOrder(req.body);
+});
+"#,
+        )
+        .unwrap();
+
+        // 3. ServiceA -> ServiceB + Repo + 动态反射调用 (Reflect.apply)
+        fs::write(
+            dir.join("src/services/orderService.ts"),
+            r#"import { reserveStock } from './inventoryService';
+import { insertOrder } from '../repo/orderRepo';
+
+export function placeOrder(payload: unknown) {
+  logger.debug('placing order');
+  reserveStock(payload);
+  Reflect.apply(dynamicHook, null, [payload]);
+  return insertOrder(payload);
+}
+
+export function rollbackOrder() {
+  return true;
+}
+"#,
+        )
+        .unwrap();
+
+        // 4. ServiceB -> 反向调用 ServiceA（形成 A -> B -> A 环路）
+        fs::write(
+            dir.join("src/services/inventoryService.ts"),
+            r#"import { rollbackOrder } from './orderService';
+import Redis from 'ioredis';
+
+export function reserveStock(payload: unknown) {
+  return rollbackOrder();
+}
+"#,
+        )
+        .unwrap();
+
+        // 5. Repo -> PostgreSQL 驱动（第 4 层数据存储）
+        fs::write(
+            dir.join("src/repo/orderRepo.ts"),
+            "import { Pool } from 'pg';\nexport function insertOrder(data: unknown) { return data; }\n",
+        )
+        .unwrap();
+
+        // 6. Cron 定时任务入口
+        fs::write(
+            dir.join("src/jobs/reconcileJob.ts"),
+            r#"import cron from 'node-cron';
+import { placeOrder } from '../services/orderService';
+
+// 每 5 分钟巡检补单
+cron.schedule('*/5 * * * *', () => {
+  placeOrder({});
+});
+"#,
+        )
+        .unwrap();
+
+        // 7. CLI 命令入口
+        fs::write(
+            dir.join("src/cli/adminCli.ts"),
+            r#"// 手动同步订单命令
+program.command('sync-orders');
+"#,
+        )
+        .unwrap();
+
+        let ir = scan_project(&dir).expect("scan m2 project");
+
+        // 验证 4 类入口全部提取成功且带模块分组
+        let http_ep = ir
+            .entry_points
+            .iter()
+            .find(|e| e.kind == EntryPointKind::HttpApi && e.route_or_target.as_deref() == Some("/api/v1/orders"))
+            .expect("expected HTTP entry");
+        assert_eq!(http_ep.method.as_deref(), Some("POST"));
+        assert!(http_ep.name.contains("提交订单核心接口"));
+        assert!(http_ep.module_group.is_some());
+
+        assert!(
+            ir.entry_points.iter().any(|e| e.kind == EntryPointKind::FrontendPage),
+            "expected FrontendPage entry, got {:?}",
+            ir.entry_points
+        );
+        let cron_ep = ir
+            .entry_points
+            .iter()
+            .find(|e| e.kind == EntryPointKind::CronJob)
+            .expect("expected CronJob entry");
+        assert_eq!(cron_ep.method.as_deref(), Some("CRON"));
+        assert!(
+            ir.entry_points.iter().any(|e| e.kind == EntryPointKind::CliCommand),
+            "expected CliCommand entry, got {:?}",
+            ir.entry_points
+        );
+
+        // 验证 1~4 层深度限制
+        let depth1 = build_call_flow(
+            &ir,
+            &CallFlowOptions {
+                entry_ids: vec![http_ep.id.clone()],
+                max_depth: 1,
+                filter_noise: true,
+            },
+        );
+        assert!(depth1.nodes.iter().all(|n| n.depth <= 1));
+
+        let depth4_filtered = build_call_flow(
+            &ir,
+            &CallFlowOptions {
+                entry_ids: vec![http_ep.id.clone()],
+                max_depth: 4,
+                filter_noise: true,
+            },
+        );
+        assert!(
+            depth4_filtered.nodes.iter().any(|n| n.depth >= 3),
+            "expected >=3 depth nodes, got {:?}",
+            depth4_filtered.nodes
+        );
+        // 噪声过滤生效（logger / console / formatDate 被过滤）
+        assert!(
+            depth4_filtered.filtered_noise_count >= 2,
+            "expected filtered noise >= 2, got {}",
+            depth4_filtered.filtered_noise_count
+        );
+        assert!(
+            depth4_filtered.nodes.iter().all(|n| !n.is_noise),
+            "filtered flow must not contain noise nodes"
+        );
+
+        // 环路截断生效并标注 (递归/循环)
+        assert!(
+            depth4_filtered.truncated_cycle_count >= 1,
+            "expected cycle truncation, edges = {:?}",
+            depth4_filtered.edges
+        );
+        assert!(
+            depth4_filtered
+                .edges
+                .iter()
+                .any(|e| e.is_recursive && e.label.contains("(递归/循环)")),
+            "expected recursive edge marker, edges = {:?}",
+            depth4_filtered.edges
+        );
+        assert!(
+            depth4_filtered
+                .messages
+                .iter()
+                .any(|m| m.is_recursive && m.label.contains("(递归/循环)")),
+            "expected recursive sequence message"
+        );
+
+        // 未解析动态调用 Reflect.apply 以虚线节点标注
+        assert!(
+            depth4_filtered.unresolved_count >= 1,
+            "expected unresolved dynamic node, nodes = {:?}",
+            depth4_filtered.nodes
+        );
+        assert!(
+            depth4_filtered
+                .nodes
+                .iter()
+                .any(|n| n.kind == CallFlowNodeKind::Unresolved && n.is_unresolved && n.label.contains("Reflect")),
+            "expected Reflect unresolved node, nodes = {:?}",
+            depth4_filtered.nodes
+        );
+
+        // 关闭噪声过滤后，噪声调用可见
+        let depth4_unfiltered = build_call_flow(
+            &ir,
+            &CallFlowOptions {
+                entry_ids: vec![http_ep.id.clone()],
+                max_depth: 4,
+                filter_noise: false,
+            },
+        );
+        assert_eq!(depth4_unfiltered.filtered_noise_count, 0);
+        assert!(depth4_unfiltered.nodes.len() > depth4_filtered.nodes.len());
+
+        // 多选入口（HTTP + Cron）合并追踪
+        let multi = build_call_flow(
+            &ir,
+            &CallFlowOptions {
+                entry_ids: vec![http_ep.id.clone(), cron_ep.id.clone()],
+                max_depth: 3,
+                filter_noise: true,
+            },
+        );
+        assert_eq!(multi.selected_entry_ids.len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m2_annotations_persist_outside_target_repo_and_survive_rescan_with_line_shifts() {
+        let project_dir = create_temp_project_dir("m2_ann_project");
+        let app_data_dir = create_temp_project_dir("m2_ann_appdata");
+
+        fs::create_dir_all(project_dir.join("src/controllers")).unwrap();
+        fs::create_dir_all(project_dir.join("src/services")).unwrap();
+
+        let ctrl_file = project_dir.join("src/controllers/payCtrl.ts");
+        let svc_file = project_dir.join("src/services/payService.ts");
+
+        fs::write(
+            &ctrl_file,
+            "import { charge } from '../services/payService';\n/** 发起扣款 */\nrouter.post('/pay', () => charge());\n",
+        )
+        .unwrap();
+        fs::write(&svc_file, "/** 支付服务 */\nexport function charge() { return true; }\n").unwrap();
+
+        let first_ir = scan_project(&project_dir).expect("first scan");
+        let svc_node = first_ir
+            .nodes
+            .iter()
+            .find(|n| n.relative_path.as_deref() == Some("src/services/payService.ts"))
+            .expect("service node");
+        let ctrl_node = first_ir
+            .nodes
+            .iter()
+            .find(|n| n.relative_path.as_deref() == Some("src/controllers/payCtrl.ts"))
+            .expect("ctrl node");
+
+        // 写入应用本地数据目录微调记录（改名 + 高亮 + 隐藏）
+        upsert_node_annotation(
+            &app_data_dir,
+            &first_ir.project_id,
+            &svc_node.id,
+            &NodeAnnotationPatch {
+                custom_name: Some("核心支付结算引擎".to_string()),
+                highlighted: Some(true),
+                collapsed: Some(true),
+                hidden: None,
+            },
+        )
+        .expect("save service annotation");
+
+        upsert_node_annotation(
+            &app_data_dir,
+            &first_ir.project_id,
+            &ctrl_node.id,
+            &NodeAnnotationPatch {
+                custom_name: None,
+                hidden: Some(true),
+                collapsed: None,
+                highlighted: None,
+            },
+        )
+        .expect("save ctrl hidden annotation");
+
+        // 绝对红线校验：被扫描目标项目目录严禁产生 .repoatlas 脏文件
+        assert!(!project_dir.join(".repoatlas").exists());
+        assert!(annotation_file_path(&app_data_dir, &first_ir.project_id).exists());
+
+        // 模拟源码新增大量注释导致行号整体偏移后重新扫描
+        fs::write(
+            &svc_file,
+            "// line 1\n// line 2\n// line 3\n// line 4\n/** 支付服务 */\nexport function charge() {\n  return true;\n}\n",
+        )
+        .unwrap();
+
+        let mut rescanned_ir = scan_project(&project_dir).expect("rescan");
+        let loaded_anns = load_project_annotations(&app_data_dir, &rescanned_ir.project_id);
+        apply_annotations_to_ir(&mut rescanned_ir, &loaded_anns);
+
+        let svc_after = rescanned_ir
+            .nodes
+            .iter()
+            .find(|n| n.id == svc_node.id)
+            .expect("service node after rescan");
+        assert_eq!(svc_after.label, "核心支付结算引擎");
+        assert_eq!(svc_after.original_label.as_deref(), Some("payService"));
+        assert!(svc_after.highlighted);
+        assert!(svc_after.collapsed);
+
+        let ctrl_after = rescanned_ir
+            .nodes
+            .iter()
+            .find(|n| n.id == ctrl_node.id)
+            .expect("ctrl node after rescan");
+        assert!(ctrl_after.hidden);
+
+        // 调用流程图也同步展示自定义中文名
+        let ep = rescanned_ir.entry_points.first().expect("http entry");
+        let flow = build_call_flow(
+            &rescanned_ir,
+            &CallFlowOptions {
+                entry_ids: vec![ep.id.clone()],
+                max_depth: 3,
+                filter_noise: true,
+            },
+        );
+        assert!(flow.nodes.iter().any(|n| n.label == "核心支付结算引擎"));
+
+        // 恢复隐藏状态校验
+        let restored = restore_hidden_annotations(&app_data_dir, &rescanned_ir.project_id, None)
+            .expect("restore hidden");
+        apply_annotations_to_ir(&mut rescanned_ir, &restored);
+        assert!(rescanned_ir.nodes.iter().all(|n| !n.hidden));
+
+        // 源码溯源详情校验（节点 + 边 + 防路径穿越）
+        let trace_node = build_source_trace_detail(&rescanned_ir, &svc_node.id, Some("node"))
+            .expect("node source trace");
+        assert_eq!(trace_node.title, "核心支付结算引擎");
+        assert!(trace_node.locations[0].exists_on_disk);
+        assert!(trace_node.locations[0]
+            .code_snippet
+            .as_deref()
+            .unwrap_or("")
+            .contains("支付服务"));
+        assert!(!trace_node.incoming_edges.is_empty());
+
+        let first_edge = rescanned_ir.edges.first().expect("call edge");
+        let trace_edge = build_source_trace_detail(&rescanned_ir, &first_edge.id, Some("edge"))
+            .expect("edge source trace");
+        assert_eq!(trace_edge.target_kind, "edge");
+        assert!(resolve_safe_source_path(&rescanned_ir.root_path, "../../etc/passwd").is_none());
+
+        let _ = fs::remove_dir_all(&project_dir);
+        let _ = fs::remove_dir_all(&app_data_dir);
     }
 
     fn assert_graph_integrity(nodes: &[GraphNode], edges: &[GraphEdge], label: &str) {

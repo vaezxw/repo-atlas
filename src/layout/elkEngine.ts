@@ -1,5 +1,6 @@
 import type { ElkExtendedEdge, ElkNode } from "elkjs/lib/elk-api";
 import { isExternalMiddlewareNode, type LayerKind } from "../types/graphIr";
+import { computeCollapsedDescendants } from "../utils/annotationsStore";
 import type {
   ElkLayoutAdapter,
   GraphLayoutResult,
@@ -69,6 +70,9 @@ export interface SanitizedLayoutGraph {
   visibleEdges: LayoutRequest["edges"];
   hiddenUtilityCount: number;
   hiddenMiddlewareCount: number;
+  hiddenByUserCount: number;
+  collapsedChildCount: number;
+  collapsedChildCounts: Record<string, number>;
   droppedEdgeCount: number;
 }
 
@@ -124,11 +128,17 @@ export function sanitizeLayoutRequest(req: LayoutRequest): SanitizedLayoutGraph 
     dedupedNodes.push(node);
   }
 
+  const hiddenByUserCount = dedupedNodes.filter((n) => Boolean(n.hidden)).length;
+  const { hiddenByCollapse, collapsedChildCounts } = computeCollapsedDescendants(
+    dedupedNodes as unknown as Parameters<typeof computeCollapsedDescendants>[0],
+    (req.edges ?? []) as unknown as Parameters<typeof computeCollapsedDescendants>[1]
+  );
+
   const hiddenUtilityCount = req.hideUtilities
-    ? dedupedNodes.filter((n) => n.isUtility).length
+    ? dedupedNodes.filter((n) => n.isUtility && !n.hidden).length
     : 0;
   const hiddenMiddlewareCount = !showMiddleware
-    ? dedupedNodes.filter((n) => isExternalMiddlewareNode(n)).length
+    ? dedupedNodes.filter((n) => isExternalMiddlewareNode(n) && !n.hidden).length
     : 0;
 
   const rawLayers =
@@ -141,6 +151,8 @@ export function sanitizeLayoutRequest(req: LayoutRequest): SanitizedLayoutGraph 
 
   const visibleNodes = dedupedNodes
     .filter((n) => {
+      if (n.hidden) return false;
+      if (hiddenByCollapse.has(n.id)) return false;
       if (req.hideUtilities && n.isUtility) return false;
       if (!showMiddleware && isExternalMiddlewareNode(n)) return false;
       return true;
@@ -188,6 +200,9 @@ export function sanitizeLayoutRequest(req: LayoutRequest): SanitizedLayoutGraph 
     visibleEdges,
     hiddenUtilityCount,
     hiddenMiddlewareCount,
+    hiddenByUserCount,
+    collapsedChildCount: hiddenByCollapse.size,
+    collapsedChildCounts,
     droppedEdgeCount,
   };
 }
@@ -380,6 +395,8 @@ export async function computeLayeredLayout(
       edges: [],
       hiddenUtilityCount: sanitized.hiddenUtilityCount,
       hiddenMiddlewareCount: sanitized.hiddenMiddlewareCount,
+      hiddenByUserCount: sanitized.hiddenByUserCount,
+      collapsedChildCount: sanitized.collapsedChildCount,
       engineMode: options.engineMode ?? (options.elkAdapter ? "worker" : "main-thread"),
       fallbackReason: null,
       sanitizedDroppedEdges: sanitized.droppedEdgeCount,
@@ -579,6 +596,8 @@ function assembleLayeredLayout(
       edges: [],
       hiddenUtilityCount: sanitized.hiddenUtilityCount,
       hiddenMiddlewareCount: sanitized.hiddenMiddlewareCount,
+      hiddenByUserCount: sanitized.hiddenByUserCount,
+      collapsedChildCount: sanitized.collapsedChildCount,
       engineMode,
       fallbackReason,
       sanitizedDroppedEdges: sanitized.droppedEdgeCount,
@@ -674,12 +693,17 @@ function assembleLayeredLayout(
         const pn: PositionedNode = {
           id: local.node.id,
           label: local.node.label,
+          originalLabel: local.node.originalLabel,
+          customName: local.node.customName,
           qualifiedName: local.node.qualifiedName,
           kind: local.node.kind,
           layer: local.node.layer,
           language: local.node.language,
           fileCount: local.node.fileCount,
           lineCount: local.node.lineCount,
+          highlighted: local.node.highlighted,
+          collapsed: local.node.collapsed,
+          collapsedChildCount: sanitized.collapsedChildCounts[local.node.id] ?? 0,
           x: offsetX + local.x,
           y: offsetY + local.y,
           width: NODE_WIDTH,
@@ -736,12 +760,17 @@ function assembleLayeredLayout(
         const pn: PositionedNode = {
           id: local.node.id,
           label: local.node.label,
+          originalLabel: local.node.originalLabel,
+          customName: local.node.customName,
           qualifiedName: local.node.qualifiedName,
           kind: local.node.kind,
           layer: local.node.layer,
           language: local.node.language,
           fileCount: local.node.fileCount,
           lineCount: local.node.lineCount,
+          highlighted: local.node.highlighted,
+          collapsed: local.node.collapsed,
+          collapsedChildCount: sanitized.collapsedChildCounts[local.node.id] ?? 0,
           x: offsetX + local.x,
           y: offsetY + local.y,
           width: NODE_WIDTH,
@@ -820,6 +849,8 @@ function assembleLayeredLayout(
     edges: positionedEdges,
     hiddenUtilityCount: sanitized.hiddenUtilityCount,
     hiddenMiddlewareCount: sanitized.hiddenMiddlewareCount,
+    hiddenByUserCount: sanitized.hiddenByUserCount,
+    collapsedChildCount: sanitized.collapsedChildCount,
     engineMode,
     fallbackReason,
     sanitizedDroppedEdges: sanitized.droppedEdgeCount,
