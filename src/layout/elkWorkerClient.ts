@@ -1,4 +1,9 @@
-import type { ProjectGraphIR } from "../types/graphIr";
+import type {
+  ArchitectureViewMode,
+  GraphEdge,
+  GraphNode,
+  ProjectGraphIR,
+} from "../types/graphIr";
 import type {
   GraphLayoutResult,
   LayoutDirection,
@@ -10,6 +15,36 @@ type PendingResolver = {
   resolve: (result: GraphLayoutResult) => void;
   reject: (reason?: unknown) => void;
 };
+
+/** 根据视图粒度（汇报精简 / 工程详细）选取当前要排版与导出的真实节点和边集合。 */
+export function selectGraphForViewMode(
+  ir: ProjectGraphIR,
+  viewMode: ArchitectureViewMode
+): {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  aggregationNote: string | null;
+  collapsedToTopLevel: boolean;
+} {
+  if (
+    viewMode === "compact" &&
+    ir.compactGraph &&
+    ir.compactGraph.nodes.length > 0
+  ) {
+    return {
+      nodes: ir.compactGraph.nodes,
+      edges: ir.compactGraph.edges,
+      aggregationNote: ir.compactGraph.aggregationNote ?? null,
+      collapsedToTopLevel: Boolean(ir.compactGraph.collapsedToTopLevel),
+    };
+  }
+  return {
+    nodes: ir.nodes,
+    edges: ir.edges,
+    aggregationNote: null,
+    collapsedToTopLevel: false,
+  };
+}
 
 /**
  * 封装 ELKjs Web Worker 客户端，确保 Layered 自动排版全程在独立线程运行，不阻塞 UI 主线程。
@@ -51,15 +86,19 @@ export class ElkLayoutWorkerClient {
   async layoutGraph(
     ir: ProjectGraphIR,
     direction: LayoutDirection,
-    hideUtilities: boolean
+    hideUtilities: boolean,
+    viewMode: ArchitectureViewMode = "compact",
+    showMiddleware = true
   ): Promise<GraphLayoutResult> {
     const requestId = ++this.seq;
+    const active = selectGraphForViewMode(ir, viewMode);
     const payload: LayoutRequest = {
       requestId,
       direction,
       hideUtilities,
+      showMiddleware,
       layers: ir.layers,
-      nodes: ir.nodes.map((n) => ({
+      nodes: active.nodes.map((n) => ({
         id: n.id,
         label: n.label,
         qualifiedName: n.qualifiedName,
@@ -70,7 +109,7 @@ export class ElkLayoutWorkerClient {
         lineCount: n.lineCount,
         isUtility: n.isUtility,
       })),
-      edges: ir.edges.map((e) => ({
+      edges: active.edges.map((e) => ({
         id: e.id,
         source: e.source,
         target: e.target,

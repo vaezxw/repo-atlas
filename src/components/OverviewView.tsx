@@ -1,6 +1,19 @@
-import { AlertTriangle, Code2, Cpu, FileCode, GitFork } from "lucide-react";
+import {
+  AlertTriangle,
+  Code2,
+  Cpu,
+  Database,
+  FileCode,
+  FolderTree,
+  GitFork,
+  Globe,
+  Info,
+  Route,
+  Unlink2,
+} from "lucide-react";
 import { GRAPH_THEMES, type ThemeId } from "../themes/tokens";
 import type { ProjectGraphIR } from "../types/graphIr";
+import { getLanguageColor } from "../utils/discoveryFilter";
 
 interface OverviewViewProps {
   ir: ProjectGraphIR;
@@ -18,6 +31,13 @@ export function OverviewView({
     1,
     ir.summary.languages.reduce((acc, item) => acc + item.lineCount, 0)
   );
+  const hotspots = ir.summary.hotspotDirectories ?? [];
+  const maxHotspotLines = Math.max(
+    1,
+    ...hotspots.map((item) => item.lineCount)
+  );
+  const degraded = ir.summary.degradedLanguages ?? [];
+  const compactCount = ir.compactGraph?.nodes.length ?? ir.nodes.length;
 
   return (
     <div
@@ -28,6 +48,7 @@ export function OverviewView({
       }}
     >
       <div className="mx-auto max-w-5xl space-y-5">
+        {/* 顶部项目档案 */}
         <div
           className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-5"
           style={{
@@ -35,14 +56,15 @@ export function OverviewView({
             borderColor: theme.ui.border,
           }}
         >
-          <div>
-            <h2 className="text-lg font-bold">{ir.projectName} · 项目概览</h2>
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold">{ir.projectName} · 项目概览报告</h2>
             <p
-              className="mt-1 font-mono text-xs"
+              className="mt-1 truncate font-mono text-xs"
               style={{ color: theme.ui.textSecondary }}
+              title={ir.rootPath}
             >
-              Project Hash: {ir.projectId} · Schema v{ir.schemaVersion} ·{" "}
-              {ir.generatedAt}
+              路径: {ir.rootPath} · Hash: {ir.projectId} · Schema v
+              {ir.schemaVersion} · {ir.generatedAt}
             </p>
           </div>
           <button
@@ -58,30 +80,49 @@ export function OverviewView({
           </button>
         </div>
 
-        {/* 核心指标卡片 */}
-        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+        {/* 未知语言降级友好提示（F2.3） */}
+        {degraded.length > 0 && (
+          <div className="rounded-2xl border border-amber-300 bg-amber-50/90 p-4 text-xs text-amber-900">
+            <div className="flex items-center gap-2 font-semibold">
+              <Info className="h-4 w-4 shrink-0 text-amber-600" />
+              多语言降级解析说明（已保留目录拓扑、包依赖与基础设施视图）
+            </div>
+            <ul className="mt-2 space-y-1 pl-6 list-disc">
+              {degraded.map((item) => (
+                <li key={item.language}>{item.message}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* 资产与基础规模计数（PRD F3.1） */}
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           {[
             {
-              label: "核心架构节点",
-              value: ir.nodes.length,
-              Icon: Cpu,
-            },
-            {
-              label: "依赖关系边",
-              value: ir.edges.length,
-              Icon: GitFork,
-            },
-            {
-              label: "有效源码文件",
-              value: ir.summary.analyzedFiles,
+              label: "有效代码文件 / 目录",
+              value: `${ir.summary.analyzedFiles}`,
+              sub: `目录 ${ir.summary.totalDirectories ?? "-"} · 忽略 ${ir.summary.ignoredFiles}`,
               Icon: FileCode,
             },
             {
-              label: "循环依赖边数",
-              value: ir.summary.circularDependencyCount,
-              Icon: AlertTriangle,
+              label: "代码总行数",
+              value: ir.summary.totalLines.toLocaleString(),
+              sub: `扫描文件总计 ${ir.summary.totalFiles}`,
+              Icon: Code2,
             },
-          ].map(({ label, value, Icon }) => (
+            {
+              label: "核心模块 / 详细节点",
+              value: `${compactCount}`,
+              sub: `详细节点 ${ir.nodes.length} · 边 ${ir.edges.length}`,
+              Icon: Cpu,
+            },
+            {
+              label: "对外入口 / 基建 / 外部端点",
+              value: `${ir.summary.entryPointCount ?? ir.entryPoints.length}`,
+              sub: `基建 ${ir.summary.infrastructureNodeCount ?? 0} · 外部调用 ${ir.summary.externalEndpointCount ?? 0}`,
+              Icon: Route,
+            },
+          ].map(({ label, value, sub, Icon }) => (
             <div
               key={label}
               className="rounded-xl border p-4"
@@ -95,14 +136,136 @@ export function OverviewView({
                 style={{ color: theme.ui.textSecondary }}
               >
                 {label}
-                <Icon className="h-4 w-4" />
+                <Icon className="h-4 w-4 shrink-0" />
               </div>
               <div className="mt-2 text-2xl font-bold tabular-nums">{value}</div>
+              <div
+                className="mt-1 text-[11px]"
+                style={{ color: theme.ui.textSecondary }}
+              >
+                {sub}
+              </div>
             </div>
           ))}
         </div>
 
-        {/* 语言分布与技术栈 */}
+        {/* 工程健康客观指标（循环依赖 + 孤立模块 + 超大目录热点 Top 5） */}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div
+            className="space-y-3 rounded-xl border p-5"
+            style={{
+              backgroundColor: theme.ui.surfaceBg,
+              borderColor: theme.ui.border,
+            }}
+          >
+            <div className="text-sm font-semibold">工程健康静态指标</div>
+            <div
+              className="flex items-center justify-between rounded-xl p-3"
+              style={{ backgroundColor: theme.ui.surfaceMuted }}
+            >
+              <div className="flex items-center gap-2 text-xs">
+                <AlertTriangle className="h-4 w-4 text-amber-500" />
+                跨模块循环依赖边
+              </div>
+              <span className="text-lg font-bold tabular-nums">
+                {ir.summary.circularDependencyCount}
+              </span>
+            </div>
+            <div
+              className="flex items-center justify-between rounded-xl p-3"
+              style={{ backgroundColor: theme.ui.surfaceMuted }}
+            >
+              <div className="flex items-center gap-2 text-xs">
+                <Unlink2 className="h-4 w-4 text-slate-500" />
+                孤立模块数（零出入边）
+              </div>
+              <span className="text-lg font-bold tabular-nums">
+                {ir.summary.isolatedModuleCount ?? 0}
+              </span>
+            </div>
+            <div
+              className="flex items-center justify-between rounded-xl p-3"
+              style={{ backgroundColor: theme.ui.surfaceMuted }}
+            >
+              <div className="flex items-center gap-2 text-xs">
+                <Database className="h-4 w-4 text-emerald-600" />
+                基础设施组件 / 外部端点
+              </div>
+              <span className="text-sm font-bold tabular-nums">
+                {ir.summary.infrastructureNodeCount ?? 0} /{" "}
+                {ir.summary.externalEndpointCount ?? 0}
+              </span>
+            </div>
+          </div>
+
+          {/* 超大目录热点 Top 5 */}
+          <div
+            className="rounded-xl border p-5 md:col-span-2"
+            style={{
+              backgroundColor: theme.ui.surfaceBg,
+              borderColor: theme.ui.border,
+            }}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <FolderTree className="h-4 w-4" />
+                超大目录热点 Top 5（按有效代码行数）
+              </div>
+              <span
+                className="text-[11px]"
+                style={{ color: theme.ui.textSecondary }}
+              >
+                纯客观统计 · 不做臆测评分
+              </span>
+            </div>
+            <div className="space-y-3">
+              {hotspots.map((spot, idx) => {
+                const widthPct = Math.max(
+                  6,
+                  Math.round((spot.lineCount / maxHotspotLines) * 100)
+                );
+                return (
+                  <div key={spot.relativePath}>
+                    <div className="mb-1 flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-mono font-medium">
+                        #{idx + 1} {spot.relativePath}
+                      </span>
+                      <span
+                        className="shrink-0 tabular-nums"
+                        style={{ color: theme.ui.textSecondary }}
+                      >
+                        {spot.fileCount} 文件 · {spot.lineCount.toLocaleString()}{" "}
+                        行
+                      </span>
+                    </div>
+                    <div
+                      className="h-2 overflow-hidden rounded-full"
+                      style={{ backgroundColor: theme.ui.surfaceMuted }}
+                    >
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${widthPct}%`,
+                          backgroundColor: theme.layers.business.accent,
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+              {hotspots.length === 0 && (
+                <div
+                  className="text-xs"
+                  style={{ color: theme.ui.textSecondary }}
+                >
+                  暂无目录代码行热点统计。
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* 语言分布与技术栈名片 */}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div
             className="rounded-xl border p-5"
@@ -112,7 +275,7 @@ export function OverviewView({
             }}
           >
             <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
-              <Code2 className="h-4 w-4" />
+              <GitFork className="h-4 w-4" />
               语言代码占比
             </div>
             <div className="space-y-3">
@@ -121,9 +284,21 @@ export function OverviewView({
                 return (
                   <div key={lang.language}>
                     <div className="mb-1 flex justify-between text-xs">
-                      <span className="font-medium">{lang.language}</span>
-                      <span style={{ color: theme.ui.textSecondary }}>
-                        {lang.fileCount} 文件 · {lang.lineCount} 行 ({pct}%)
+                      <span className="inline-flex items-center gap-1.5 font-medium">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{
+                            backgroundColor: getLanguageColor(lang.language),
+                          }}
+                        />
+                        {lang.language}
+                      </span>
+                      <span
+                        className="tabular-nums"
+                        style={{ color: theme.ui.textSecondary }}
+                      >
+                        {lang.fileCount} 文件 · {lang.lineCount.toLocaleString()}{" "}
+                        行 ({pct}%)
                       </span>
                     </div>
                     <div
@@ -134,7 +309,7 @@ export function OverviewView({
                         className="h-full rounded-full"
                         style={{
                           width: `${Math.max(4, pct)}%`,
-                          backgroundColor: theme.layers.presentation.accent,
+                          backgroundColor: getLanguageColor(lang.language),
                         }}
                       />
                     </div>
@@ -159,38 +334,78 @@ export function OverviewView({
               borderColor: theme.ui.border,
             }}
           >
-            <div className="mb-3 text-sm font-semibold">
-              识别到的框架与基础设施
+            <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
+              <Globe className="h-4 w-4" />
+              识别到的技术栈与基础设施名片
             </div>
-            <div className="flex flex-wrap gap-2">
-              {[...ir.summary.frameworks, ...ir.summary.infrastructure].map(
-                (item) => (
-                  <span
-                    key={item}
-                    className="rounded-full px-3 py-1 text-xs font-semibold"
-                    style={{
-                      backgroundColor: theme.ui.surfaceMuted,
-                      color: theme.ui.textPrimary,
-                    }}
-                  >
-                    {item}
-                  </span>
-                )
-              )}
-              {ir.summary.frameworks.length === 0 &&
-                ir.summary.infrastructure.length === 0 && (
-                  <span
-                    className="text-xs"
-                    style={{ color: theme.ui.textSecondary }}
-                  >
-                    暂未匹配到声明式框架特征（将在 M1 接入全量外置规则库）
-                  </span>
-                )}
+            <div className="space-y-3">
+              <div>
+                <div
+                  className="mb-1.5 text-[11px] font-medium"
+                  style={{ color: theme.ui.textSecondary }}
+                >
+                  框架与工程生态
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {ir.summary.frameworks.map((item) => (
+                    <span
+                      key={item}
+                      className="rounded-full px-3 py-1 text-xs font-semibold"
+                      style={{
+                        backgroundColor: theme.layers.presentation.badgeFill,
+                        color: theme.layers.presentation.badgeText,
+                      }}
+                    >
+                      {item}
+                    </span>
+                  ))}
+                  {ir.summary.frameworks.length === 0 && (
+                    <span
+                      className="text-xs"
+                      style={{ color: theme.ui.textSecondary }}
+                    >
+                      未识别到显式声明框架
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <div
+                  className="mb-1.5 text-[11px] font-medium"
+                  style={{ color: theme.ui.textSecondary }}
+                >
+                  数据库 / 缓存 / 队列 / 网关
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {ir.summary.infrastructure.map((item) => (
+                    <span
+                      key={item}
+                      className="rounded-full px-3 py-1 text-xs font-semibold"
+                      style={{
+                        backgroundColor: theme.layers.infrastructure.badgeFill,
+                        color: theme.layers.infrastructure.badgeText,
+                      }}
+                    >
+                      {item}
+                    </span>
+                  ))}
+                  {ir.summary.infrastructure.length === 0 && (
+                    <span
+                      className="text-xs"
+                      style={{ color: theme.ui.textSecondary }}
+                    >
+                      未检测到 Docker / 数据库 / 中间件配置
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
+
             {ir.warnings.length > 0 && (
-              <div className="mt-4 space-y-1">
+              <div className="mt-4 space-y-1 border-t pt-3" style={{ borderColor: theme.ui.border }}>
                 <div className="text-xs font-semibold text-amber-600">
-                  扫描提示 ({ir.warnings.length})
+                  扫描提示与边界日志 ({ir.warnings.length})
                 </div>
                 {ir.warnings.slice(0, 5).map((w, idx) => (
                   <div

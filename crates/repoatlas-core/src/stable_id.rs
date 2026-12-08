@@ -14,7 +14,7 @@ pub fn normalize_relative_path(relative_path: &str) -> String {
     trimmed.trim_matches('/').to_string()
 }
 
-/// 规范化项目根路径，去除 Windows `\\?\` 扩展前缀并统一路径分隔符。
+/// 规范化项目根路径，去除 Windows `\\?\` 扩展前缀并统一路径分隔符（用于稳定哈希与去重键）。
 pub fn normalize_root_path(root: &Path) -> String {
     let raw = root.to_string_lossy().replace('\\', "/");
     let stripped = raw
@@ -27,6 +27,18 @@ pub fn normalize_root_path(root: &Path) -> String {
     } else {
         cleaned.to_string()
     }
+}
+
+/// 生成供展示与跨模块传递的干净规范路径（去除 Windows `\\?\` 前缀但保留原大小写）。
+pub fn clean_display_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(ToString::to_string))
+        .or_else(|| raw.strip_prefix("//?/").map(ToString::to_string))
+        .unwrap_or_else(|| raw.into_owned());
+    stripped
 }
 
 fn short_sha256_hex(input: &str, hex_len: usize) -> String {

@@ -1,16 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowDownUp,
   ArrowLeftRight,
+  Database,
   Eye,
   EyeOff,
+  Layers,
   Loader2,
   Maximize2,
   Minus,
   Plus,
+  X,
 } from "lucide-react";
 import type { GraphLayoutResult, LayoutDirection } from "../layout/elkTypes";
 import { GRAPH_THEMES, type ThemeId } from "../themes/tokens";
+import type {
+  ArchitectureViewMode,
+  DegradedLanguageNotice,
+} from "../types/graphIr";
 
 interface ArchitectureCanvasProps {
   themeId: ThemeId;
@@ -18,9 +26,16 @@ interface ArchitectureCanvasProps {
   svgMarkup: string;
   layoutLoading: boolean;
   direction: LayoutDirection;
+  viewMode: ArchitectureViewMode;
+  hasCompactView: boolean;
+  aggregationNote?: string | null;
+  degradedNotices?: DegradedLanguageNotice[];
   hideUtilities: boolean;
+  showMiddleware: boolean;
   onChangeDirection: (dir: LayoutDirection) => void;
+  onChangeViewMode: (mode: ArchitectureViewMode) => void;
   onToggleUtilities: () => void;
+  onToggleMiddleware: () => void;
   onSelectNode: (nodeId: string | null) => void;
 }
 
@@ -30,15 +45,24 @@ export function ArchitectureCanvas({
   svgMarkup,
   layoutLoading,
   direction,
+  viewMode,
+  hasCompactView,
+  aggregationNote,
+  degradedNotices = [],
   hideUtilities,
+  showMiddleware,
   onChangeDirection,
+  onChangeViewMode,
   onToggleUtilities,
+  onToggleMiddleware,
   onSelectNode,
 }: ArchitectureCanvasProps) {
   const theme = GRAPH_THEMES[themeId];
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [scale, setScale] = useState(0.9);
   const [translate, setTranslate] = useState({ x: 32, y: 24 });
+  const [dismissNotice, setDismissNotice] = useState(false);
+
   const dragStateRef = useRef<{
     dragging: boolean;
     moved: boolean;
@@ -54,6 +78,10 @@ export function ArchitectureCanvas({
     origX: 0,
     origY: 0,
   });
+
+  useEffect(() => {
+    setDismissNotice(false);
+  }, [degradedNotices, aggregationNote]);
 
   const fitView = useCallback(() => {
     if (!containerRef.current || !layout) return;
@@ -130,6 +158,9 @@ export function ArchitectureCanvas({
     }
   };
 
+  const showBanner =
+    !dismissNotice && (degradedNotices.length > 0 || Boolean(aggregationNote));
+
   return (
     <div
       ref={containerRef}
@@ -145,9 +176,9 @@ export function ArchitectureCanvas({
         cursor: dragStateRef.current.dragging ? "grabbing" : "grab",
       }}
     >
-      {/* 左上角轻量浮动控制条（PRD 4.2） */}
+      {/* 左上角轻量浮动控制条（PRD 4.2 & F3.2） */}
       <div
-        className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2 rounded-xl border px-2.5 py-1.5 shadow-sm"
+        className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1.5 rounded-xl border px-2.5 py-1.5 shadow-sm"
         style={{
           backgroundColor: theme.ui.surfaceBg,
           borderColor: theme.ui.border,
@@ -155,6 +186,52 @@ export function ArchitectureCanvas({
         }}
         onClick={(e) => e.stopPropagation()}
       >
+        {/* 汇报精简模式 / 工程详细模式切换 */}
+        {hasCompactView && (
+          <div
+            className="flex items-center rounded-lg border p-0.5"
+            style={{
+              borderColor: theme.ui.border,
+              backgroundColor: theme.ui.surfaceMuted,
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => onChangeViewMode("compact")}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition"
+              style={{
+                backgroundColor:
+                  viewMode === "compact" ? theme.ui.surfaceBg : "transparent",
+                color:
+                  viewMode === "compact"
+                    ? theme.ui.textPrimary
+                    : theme.ui.textSecondary,
+              }}
+              title="按二级业务目录聚合收敛为 8~20 个核心节点，适合 PPT 汇报"
+            >
+              <Layers className="h-3 w-3" />
+              汇报精简
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode("detailed")}
+              className="rounded-md px-2 py-1 text-xs font-semibold transition"
+              style={{
+                backgroundColor:
+                  viewMode === "detailed" ? theme.ui.surfaceBg : "transparent",
+                color:
+                  viewMode === "detailed"
+                    ? theme.ui.textPrimary
+                    : theme.ui.textSecondary,
+              }}
+              title="展开全部已解析文件/模块节点，适合开发排查"
+            >
+              工程详细
+            </button>
+          </div>
+        )}
+
+        {/* TB / LR 排版方向 */}
         <button
           type="button"
           onClick={() =>
@@ -176,6 +253,7 @@ export function ArchitectureCanvas({
           )}
         </button>
 
+        {/* 去噪开关：隐藏通用工具节点 */}
         <button
           type="button"
           onClick={onToggleUtilities}
@@ -186,6 +264,7 @@ export function ArchitectureCanvas({
               : theme.ui.surfaceMuted,
             color: hideUtilities ? theme.ui.accentText : theme.ui.textPrimary,
           }}
+          title="隐藏 utils / common / types / constants / assets / tests 对主干的噪声连线"
         >
           {hideUtilities ? (
             <EyeOff className="h-3.5 w-3.5" />
@@ -193,8 +272,27 @@ export function ArchitectureCanvas({
             <Eye className="h-3.5 w-3.5" />
           )}
           {hideUtilities
-            ? `已去噪工具节点 (${layout?.hiddenUtilityCount ?? 0})`
-            : "隐藏通用工具节点"}
+            ? `已去噪工具 (${layout?.hiddenUtilityCount ?? 0})`
+            : "隐藏工具节点"}
+        </button>
+
+        {/* 显示/隐藏外部中间件与数据库开关 */}
+        <button
+          type="button"
+          onClick={onToggleMiddleware}
+          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition hover:opacity-85"
+          style={{
+            backgroundColor: showMiddleware
+              ? theme.ui.accentBg
+              : theme.ui.surfaceMuted,
+            color: showMiddleware ? theme.ui.accentText : theme.ui.textPrimary,
+          }}
+          title="控制是否叠加显示 Docker / ORM / 源码识别出的数据库、缓存、队列与外部服务节点"
+        >
+          <Database className="h-3.5 w-3.5" />
+          {showMiddleware
+            ? "外部中间件: 开"
+            : `中间件已隐藏 (${layout?.hiddenMiddlewareCount ?? 0})`}
         </button>
 
         {layoutLoading && (
@@ -207,6 +305,32 @@ export function ArchitectureCanvas({
           </span>
         )}
       </div>
+
+      {/* 顶部降级与聚合收敛友好提示条（PRD F2.3 & 5.2） */}
+      {showBanner && (
+        <div
+          className="absolute top-14 left-3 z-10 flex max-w-2xl items-start gap-2 rounded-xl border border-amber-300 bg-amber-50/95 px-3 py-2 text-xs text-amber-900 shadow-sm"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+          <div className="space-y-0.5">
+            {degradedNotices.map((notice) => (
+              <div key={notice.language}>{notice.message}</div>
+            ))}
+            {aggregationNote && viewMode === "compact" && (
+              <div className="text-amber-800">{aggregationNote}</div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setDismissNotice(true)}
+            className="ml-1 rounded p-0.5 hover:bg-amber-200/60"
+            title="关闭提示"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* 纯矢量 SVG 画布舞台 */}
       <div

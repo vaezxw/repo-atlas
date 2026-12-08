@@ -1,12 +1,13 @@
 import {
   ArrowLeft,
-  Download,
+  FolderOpen,
   FileCode2,
   FileImage,
   Globe,
   Layers,
   LayoutDashboard,
   Palette,
+  RefreshCw,
   Route,
   ShieldCheck,
 } from "lucide-react";
@@ -20,9 +21,12 @@ interface HeaderBarProps {
   activeTab: WorkbenchTab;
   themeId: ThemeId;
   exportBusy: boolean;
+  canRescan?: boolean;
+  rescanning?: boolean;
   onBackToDiscovery: () => void;
   onSelectTab: (tab: WorkbenchTab) => void;
   onChangeTheme: (themeId: ThemeId) => void;
+  onRescan?: () => void;
   onExportSvg: () => void;
   onExportPng: () => void;
   onExportHtml: () => void;
@@ -35,9 +39,12 @@ export function HeaderBar({
   activeTab,
   themeId,
   exportBusy,
+  canRescan,
+  rescanning,
   onBackToDiscovery,
   onSelectTab,
   onChangeTheme,
+  onRescan,
   onExportSvg,
   onExportPng,
   onExportHtml,
@@ -72,11 +79,30 @@ export function HeaderBar({
               项目台
             </button>
             <div className="flex items-center gap-2">
-              <span className="text-sm font-bold tracking-tight">
+              <span className="max-w-[200px] truncate text-sm font-bold tracking-tight">
                 {projectName}
               </span>
+              {canRescan && onRescan && (
+                <button
+                  type="button"
+                  disabled={rescanning}
+                  onClick={onRescan}
+                  className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition hover:opacity-85 disabled:opacity-50"
+                  style={{
+                    borderColor: theme.ui.border,
+                    backgroundColor: theme.ui.surfaceMuted,
+                    color: theme.ui.textSecondary,
+                  }}
+                  title="重新扫描当前项目目录并刷新架构图"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${rescanning ? "animate-spin" : ""}`}
+                  />
+                  {rescanning ? "重扫中" : "重扫"}
+                </button>
+              )}
               <span
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                className="hidden items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium lg:inline-flex"
                 style={{
                   backgroundColor: theme.ui.surfaceMuted,
                   color: theme.ui.textSecondary,
@@ -110,7 +136,7 @@ export function HeaderBar({
                     color: theme.ui.textSecondary,
                   }}
                 >
-                  M0 基座验证
+                  离线静态分析引擎
                 </span>
               </div>
               <div
@@ -271,8 +297,8 @@ export function HeaderBar({
                 color: theme.ui.accentText,
               }}
             >
-              <Download className="h-3.5 w-3.5" />
-              导入本地项目
+              <FolderOpen className="h-3.5 w-3.5" />
+              导入单个项目
             </button>
           )
         )}

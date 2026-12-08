@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArchitectureCanvas } from "./components/ArchitectureCanvas";
 import { EntryFlowView } from "./components/EntryFlowView";
 import { HeaderBar, type WorkbenchTab } from "./components/HeaderBar";
@@ -11,48 +11,82 @@ import {
   triggerFileDownload,
 } from "./exporters/exportArtifacts";
 import type { GraphLayoutResult, LayoutDirection } from "./layout/elkTypes";
-import { sharedElkWorker } from "./layout/elkWorkerClient";
+import {
+  selectGraphForViewMode,
+  sharedElkWorker,
+} from "./layout/elkWorkerClient";
 import { renderGraphToSvg } from "./renderer/svgRenderer";
 import {
+  cancelLocalDiscovery,
+  discoverLocalProjects,
   fetchDemoGraphIr,
   fetchEngineInfo,
+  inspectLocalProject,
   isTauriRuntime,
   pickLocalDirectory,
   scanLocalProject,
 } from "./services/bridge";
 import { GRAPH_THEMES, type ThemeId } from "./themes/tokens";
-import type { EngineInfo, ProjectGraphIR } from "./types/graphIr";
+import type {
+  ArchitectureViewMode,
+  DiscoveredProject,
+  DiscoveryResult,
+  EngineInfo,
+  ProjectGraphIR,
+} from "./types/graphIr";
 
 export default function App() {
-  const [mode, setMode] = useState<"discovery" | "workbench">("workbench");
+  const isDesktop = isTauriRuntime();
+  // Tauri 桌面端默认打开工作区发现台（PRD 4.1 首页）；浏览器预览默认同样打开发现台并支持一键进演示
+  const [mode, setMode] = useState<"discovery" | "workbench">("discovery");
   const [activeTab, setActiveTab] = useState<WorkbenchTab>("architecture");
   const [themeId, setThemeId] = useState<ThemeId>("executive-white");
   const [direction, setDirection] = useState<LayoutDirection>("DOWN");
+  const [viewMode, setViewMode] = useState<ArchitectureViewMode>("compact");
   const [hideUtilities, setHideUtilities] = useState(true);
+  const [showMiddleware, setShowMiddleware] = useState(true);
 
   const [ir, setIr] = useState<ProjectGraphIR | null>(null);
+  const [activeRealProjectPath, setActiveRealProjectPath] = useState<
+    string | null
+  >(null);
   const [engineInfo, setEngineInfo] = useState<EngineInfo | null>(null);
   const [layout, setLayout] = useState<GraphLayoutResult | null>(null);
   const [layoutLoading, setLayoutLoading] = useState(false);
-  const [scanning, setScanning] = useState(false);
+
+  // 发现台状态
+  const [maxDepth, setMaxDepth] = useState(3);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryResult, setDiscoveryResult] =
+    useState<DiscoveryResult | null>(null);
+  const [inspectedProject, setInspectedProject] =
+    useState<DiscoveredProject | null>(null);
+  const [scanningProjectPath, setScanningProjectPath] = useState<string | null>(
+    null
+  );
+  const activeScanIdRef = useRef<string | null>(null);
+
   const [exportBusy, setExportBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-
-  const isDesktop = isTauriRuntime();
 
   useEffect(() => {
     void fetchEngineInfo().then(setEngineInfo);
     void fetchDemoGraphIr().then((demo) => setIr(demo));
   }, []);
 
-  // 每当 Graph IR / 排版方向 / 去噪开关变化时，通过 ELKjs Web Worker 异步重新排版
+  const activeGraph = useMemo(() => {
+    if (!ir) return null;
+    return selectGraphForViewMode(ir, viewMode);
+  }, [ir, viewMode]);
+
+  // 每当 Graph IR / 粒度 / 排版方向 / 去噪 / 中间件开关变化时，通过 ELKjs Web Worker 异步重新排版
   useEffect(() => {
     if (!ir) return;
     let cancelled = false;
     setLayoutLoading(true);
     sharedElkWorker
-      .layoutGraph(ir, direction, hideUtilities)
+      .layoutGraph(ir, direction, hideUtilities, viewMode, showMiddleware)
       .then((res) => {
         if (!cancelled) {
           setLayout(res);
@@ -74,9 +108,9 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [ir, direction, hideUtilities]);
+  }, [ir, direction, hideUtilities, viewMode, showMiddleware]);
 
-  // 统一纯矢量 SVG 渲染输出（同时驱动画布与多格式导出）
+  // 统一纯矢量 SVG 渲染输出（同时驱动画布与多格式导出，确保 100% 一致）
   const previewSvgMarkup = useMemo(() => {
     if (!layout || !ir) return "";
     return renderGraphToSvg(layout, ir, {
@@ -86,46 +120,107 @@ export default function App() {
     });
   }, [layout, ir, themeId, selectedNodeId]);
 
-  const selectedNode = useMemo(
-    () => ir?.nodes.find((n) => n.id === selectedNodeId) ?? null,
-    [ir, selectedNodeId]
-  );
+  const selectedNode = useMemo(() => {
+    if (!selectedNodeId || !ir) return null;
+    return (
+      activeGraph?.nodes.find((n) => n.id === selectedNodeId) ??
+      ir.nodes.find((n) => n.id === selectedNodeId) ??
+      null
+    );
+  }, [activeGraph, ir, selectedNodeId]);
 
-  const handleScanPath = async (targetPath: string) => {
-    setScanning(true);
+  const handleInspectSinglePath = useCallback(async (targetPath: string) => {
+    setErrorMessage(null);
+    try {
+      const proj = await inspectLocalProject(targetPath);
+      setInspectedProject(proj);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const handleAnalyzeProject = useCallback(async (targetPath: string) => {
+    setScanningProjectPath(targetPath);
     setErrorMessage(null);
     try {
       const scanned = await scanLocalProject(targetPath);
       setIr(scanned);
+      setActiveRealProjectPath(targetPath);
+      setViewMode("compact");
       setSelectedNodeId(null);
       setActiveTab("architecture");
       setMode("workbench");
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
-      setScanning(false);
+      setScanningProjectPath(null);
     }
-  };
+  }, []);
 
-  const handlePickFolder = async () => {
+  const handlePickSingleProject = useCallback(async () => {
     setErrorMessage(null);
-    const chosen = await pickLocalDirectory();
+    const chosen = await pickLocalDirectory("选择要导入分析的单个本地项目目录");
     if (chosen) {
-      await handleScanPath(chosen);
+      await handleInspectSinglePath(chosen);
     } else if (!isDesktop) {
       setErrorMessage(
-        "当前运行于浏览器预览模式，请通过 Tauri 桌面端打开以调用原生目录选择器。"
+        "当前运行于浏览器预览模式，请通过 Tauri 桌面端打开以调用原生目录选择器，或直接点击「加载示例盘点 / 演示工作台」。"
       );
     }
-  };
+  }, [handleInspectSinglePath, isDesktop]);
+
+  const handleDiscoverParent = useCallback(
+    async (parentPath: string, depth: number) => {
+      const scanId = `scan_${Date.now()}`;
+      activeScanIdRef.current = scanId;
+      setDiscovering(true);
+      setErrorMessage(null);
+      try {
+        const res = await discoverLocalProjects(parentPath, depth, scanId);
+        setDiscoveryResult(res);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (activeScanIdRef.current === scanId) {
+          activeScanIdRef.current = null;
+        }
+        setDiscovering(false);
+      }
+    },
+    []
+  );
+
+  const handlePickParentFolder = useCallback(async () => {
+    setErrorMessage(null);
+    const chosen = await pickLocalDirectory("选择包含多个代码项目的父目录");
+    if (chosen) {
+      await handleDiscoverParent(chosen, maxDepth);
+    } else if (!isDesktop) {
+      await handleDiscoverParent("E:\\code", maxDepth);
+    }
+  }, [handleDiscoverParent, isDesktop, maxDepth]);
+
+  const handleStopDiscovery = useCallback(async () => {
+    const scanId = activeScanIdRef.current;
+    if (scanId) {
+      await cancelLocalDiscovery(scanId);
+    }
+  }, []);
 
   const handleOpenDemo = async () => {
     setErrorMessage(null);
     const demo = await fetchDemoGraphIr();
     setIr(demo);
+    setActiveRealProjectPath(null);
+    setViewMode("compact");
     setSelectedNodeId(null);
     setActiveTab("architecture");
     setMode("workbench");
+  };
+
+  const handleRescanCurrent = async () => {
+    if (!activeRealProjectPath) return;
+    await handleAnalyzeProject(activeRealProjectPath);
   };
 
   const buildExportSvg = () => {
@@ -142,7 +237,7 @@ export default function App() {
     const svg = buildExportSvg();
     triggerFileDownload(
       svg,
-      `${ir.projectName}-${themeId}.svg`,
+      `${ir.projectName}-${viewMode}-${themeId}.svg`,
       "image/svg+xml;charset=utf-8"
     );
   };
@@ -156,7 +251,7 @@ export default function App() {
         svg,
         layout.width,
         layout.height,
-        `${ir.projectName}-${themeId}@2x.png`,
+        `${ir.projectName}-${viewMode}-${themeId}@2x.png`,
         GRAPH_THEMES[themeId].canvasBg
       );
     } finally {
@@ -179,6 +274,11 @@ export default function App() {
   };
 
   const theme = GRAPH_THEMES[themeId];
+  const hasCompactView = Boolean(
+    ir?.compactGraph &&
+      ir.compactGraph.nodes.length > 0 &&
+      ir.compactGraph.nodes.length !== ir.nodes.length
+  );
 
   return (
     <div
@@ -194,24 +294,36 @@ export default function App() {
         activeTab={activeTab}
         themeId={themeId}
         exportBusy={exportBusy}
+        canRescan={Boolean(activeRealProjectPath)}
+        rescanning={Boolean(scanningProjectPath)}
         onBackToDiscovery={() => setMode("discovery")}
         onSelectTab={setActiveTab}
         onChangeTheme={setThemeId}
+        onRescan={() => void handleRescanCurrent()}
         onExportSvg={handleExportSvg}
         onExportPng={() => void handleExportPng()}
         onExportHtml={handleExportHtml}
-        onOpenFolder={() => void handlePickFolder()}
+        onOpenFolder={() => void handlePickSingleProject()}
       />
 
       {mode === "discovery" || !ir ? (
         <ProjectDiscoveryView
           themeId={themeId}
           engineInfo={engineInfo}
-          scanning={scanning}
-          errorMessage={errorMessage}
           isDesktop={isDesktop}
-          onScanPath={(p) => void handleScanPath(p)}
-          onPickFolder={() => void handlePickFolder()}
+          scanningProjectPath={scanningProjectPath}
+          discovering={discovering}
+          discoveryResult={discoveryResult}
+          inspectedProject={inspectedProject}
+          maxDepth={maxDepth}
+          errorMessage={errorMessage}
+          onChangeMaxDepth={setMaxDepth}
+          onInspectSinglePath={(p) => void handleInspectSinglePath(p)}
+          onPickSingleProject={() => void handlePickSingleProject()}
+          onDiscoverParent={(p, d) => void handleDiscoverParent(p, d)}
+          onPickParentFolder={() => void handlePickParentFolder()}
+          onStopDiscovery={() => void handleStopDiscovery()}
+          onAnalyzeProject={(p) => void handleAnalyzeProject(p)}
           onOpenDemo={() => void handleOpenDemo()}
         />
       ) : (
@@ -231,9 +343,19 @@ export default function App() {
               svgMarkup={previewSvgMarkup}
               layoutLoading={layoutLoading}
               direction={direction}
+              viewMode={viewMode}
+              hasCompactView={hasCompactView}
+              aggregationNote={activeGraph?.aggregationNote}
+              degradedNotices={ir.summary.degradedLanguages ?? []}
               hideUtilities={hideUtilities}
+              showMiddleware={showMiddleware}
               onChangeDirection={setDirection}
+              onChangeViewMode={(next) => {
+                setViewMode(next);
+                setSelectedNodeId(null);
+              }}
               onToggleUtilities={() => setHideUtilities((v) => !v)}
+              onToggleMiddleware={() => setShowMiddleware((v) => !v)}
               onSelectNode={setSelectedNodeId}
             />
           )}
@@ -249,6 +371,8 @@ export default function App() {
           <SourceDrawer
             node={selectedNode}
             ir={ir}
+            activeNodes={activeGraph?.nodes}
+            activeEdges={activeGraph?.edges}
             themeId={themeId}
             onClose={() => setSelectedNodeId(null)}
             onJumpNode={setSelectedNodeId}
