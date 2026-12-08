@@ -12,12 +12,18 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { GRAPH_THEMES, THEME_LIST, type ThemeId } from "../themes/tokens";
+import {
+  canonicalizeProjectPath,
+  type WorkspaceProjectEntry,
+} from "../utils/workspaceProjects";
 
 export type WorkbenchTab = "overview" | "architecture" | "flows";
 
 interface HeaderBarProps {
   mode: "discovery" | "workbench";
   projectName?: string;
+  workspaceProjects?: WorkspaceProjectEntry[];
+  activeProjectPath?: string | null;
   activeTab: WorkbenchTab;
   themeId: ThemeId;
   exportBusy: boolean;
@@ -26,6 +32,7 @@ interface HeaderBarProps {
   onBackToDiscovery: () => void;
   onSelectTab: (tab: WorkbenchTab) => void;
   onChangeTheme: (themeId: ThemeId) => void;
+  onSelectWorkspaceProject?: (pathOrCanonical: string) => void;
   onRescan?: () => void;
   onExportSvg: () => void;
   onExportPng: () => void;
@@ -36,6 +43,8 @@ interface HeaderBarProps {
 export function HeaderBar({
   mode,
   projectName,
+  workspaceProjects = [],
+  activeProjectPath = null,
   activeTab,
   themeId,
   exportBusy,
@@ -44,6 +53,7 @@ export function HeaderBar({
   onBackToDiscovery,
   onSelectTab,
   onChangeTheme,
+  onSelectWorkspaceProject,
   onRescan,
   onExportSvg,
   onExportPng,
@@ -51,7 +61,13 @@ export function HeaderBar({
   onOpenFolder,
 }: HeaderBarProps) {
   const theme = GRAPH_THEMES[themeId];
-
+  const activeCanonical = activeProjectPath
+    ? canonicalizeProjectPath(activeProjectPath)
+    : "";
+  const showWorkspaceSwitcher =
+    mode === "workbench" &&
+    workspaceProjects.length > 1 &&
+    Boolean(onSelectWorkspaceProject);
   return (
     <header
       className="flex h-14 shrink-0 items-center justify-between border-b px-4 transition-colors"
@@ -79,9 +95,37 @@ export function HeaderBar({
               项目台
             </button>
             <div className="flex items-center gap-2">
-              <span className="max-w-[200px] truncate text-sm font-bold tracking-tight">
-                {projectName}
-              </span>
+              {showWorkspaceSwitcher ? (
+                <label className="flex items-center gap-1.5">
+                  <span className="sr-only">切换已导入项目</span>
+                  <select
+                    value={activeCanonical}
+                    onChange={(event) =>
+                      onSelectWorkspaceProject?.(event.target.value)
+                    }
+                    className="max-w-[220px] truncate rounded-lg border px-2 py-1 text-xs font-semibold outline-none"
+                    style={{
+                      borderColor: theme.ui.border,
+                      backgroundColor: theme.ui.surfaceMuted,
+                      color: theme.ui.textPrimary,
+                    }}
+                    title="在已导入工作区项目之间切换（不会丢弃其它项目）"
+                  >
+                    {workspaceProjects.map((entry) => (
+                      <option
+                        key={entry.canonicalPath}
+                        value={entry.canonicalPath}
+                      >
+                        {entry.projectName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <span className="max-w-[200px] truncate text-sm font-bold tracking-tight">
+                  {projectName}
+                </span>
+              )}
               {canRescan && onRescan && (
                 <button
                   type="button"
