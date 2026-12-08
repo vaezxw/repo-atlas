@@ -13,9 +13,9 @@ use crate::aggregator::{
 use crate::discovery::{classify_extension_language, detect_lightweight_stack};
 use crate::infra::{classify_driver_import, InfraCategory, InfraScanner};
 use crate::ir::{
-    ArchitectureLayer, DegradedLanguageNotice, EdgeKind, EntryPoint, EntryPointKind, GraphEdge,
-    GraphNode, LanguageStat, LayerKind, NodeKind, ProjectGraphIR, ProjectSummary, SourceLocation,
-    StateMachine, GRAPH_IR_SCHEMA_VERSION,
+    ArchitectureLayer, CallRelation, DegradedLanguageNotice, EdgeKind, EntryPoint, EntryPointKind,
+    GraphEdge, GraphNode, LanguageStat, LayerKind, NodeKind, ProjectGraphIR, ProjectSummary,
+    SourceLocation, StateMachine, GRAPH_IR_SCHEMA_VERSION,
 };
 use crate::parser::{parse_source_file, ParsedFileFacts, SourceLanguage};
 use crate::stable_id::{
@@ -382,7 +382,9 @@ pub fn scan_project_with_options(
 
         path_to_node_id.insert(file.relative_path.clone(), node_id.clone());
 
-        // HTTP 路由入口
+        let module_group = derive_entry_module_group(&file.relative_path);
+
+        // HTTP / Cron / CLI 等 AST 入口
         for ep in &file.facts.entry_points {
             entry_points.push(EntryPoint {
                 id: stable_entry_id(&project_hash, &file.relative_path, &ep.qualified_name),
@@ -391,6 +393,8 @@ pub fn scan_project_with_options(
                 method: ep.method.clone(),
                 route_or_target: ep.route_or_target.clone(),
                 node_id: node_id.clone(),
+                module_group: Some(module_group.clone()),
+                doc_summary: ep.doc_comment.clone().or_else(|| file.facts.doc_summary.clone()),
                 location: SourceLocation {
                     relative_path: file.relative_path.clone(),
                     start_line: ep.start_line,
@@ -444,9 +448,12 @@ pub fn scan_project_with_options(
             }
         }
 
+        let display_label = derive_display_label(&file.relative_path);
         nodes.push(GraphNode {
             id: node_id,
-            label: derive_display_label(&file.relative_path),
+            label: display_label.clone(),
+            original_label: Some(display_label),
+            custom_name: None,
             qualified_name: qualified_name.clone(),
             kind,
             layer,
@@ -463,6 +470,9 @@ pub fn scan_project_with_options(
             }],
             tags: vec![file.language.display_name().to_string()],
             is_utility,
+            hidden: false,
+            collapsed: false,
+            highlighted: false,
         });
     }
 
@@ -531,17 +541,20 @@ pub fn scan_project_with_options(
                     symbol_name: Some(f.relative_path.clone()),
                 });
                 for (method, route, line_no) in &f.route_hints {
+                    let is_cron = method == "CRON";
                     entry_points.push(EntryPoint {
                         id: stable_entry_id(
                             &project_hash,
                             &f.relative_path,
-                            &format!("degraded.http.{}.{}", method.to_lowercase(), route),
+                            &format!("degraded.{}.{}.{}", if is_cron { "cron" } else { "http" }, method.to_lowercase(), route),
                         ),
                         name: format!("{method} {route}"),
-                        kind: EntryPointKind::HttpApi,
+                        kind: if is_cron { EntryPointKind::CronJob } else { EntryPointKind::HttpApi },
                         method: Some(method.clone()),
                         route_or_target: Some(route.clone()),
                         node_id: node_id.clone(),
+                        module_group: Some(derive_entry_module_group(&f.relative_path)),
+                        doc_summary: None,
                         location: SourceLocation {
                             relative_path: f.relative_path.clone(),
                             start_line: *line_no,
@@ -577,7 +590,9 @@ pub fn scan_project_with_options(
 
             nodes.push(GraphNode {
                 id: node_id,
-                label,
+                label: label.clone(),
+                original_label: Some(label),
+                custom_name: None,
                 qualified_name: qualified,
                 kind,
                 layer,
@@ -592,6 +607,9 @@ pub fn scan_project_with_options(
                 source_locations: locs,
                 tags: vec![primary_lang, "目录拓扑".to_string()],
                 is_utility,
+                hidden: false,
+                collapsed: false,
+                highlighted: false,
             });
         }
     }
@@ -604,11 +622,14 @@ pub fn scan_project_with_options(
     let infrastructure_node_count = infra_nodes.len();
     nodes.extend(infra_nodes);
 
-    // 解析边：Import 边 + 跨文件 Call 边 + DataAccess/HttpRequest 基础设施边
+    // 解析边：Import 边 + 跨文件 Call 边 + DataAccess/HttpRequest 基础设施边 + F3.3 调用链事实表
     let mut edge_acc = BTreeMap::<
         (String, String, EdgeKind),
         (BTreeSet<String>, Vec<SourceLocation>),
     >::new();
+    let mut call_relations = Vec::<CallRelation>::new();
+    let mut call_rel_seen = HashSet::<(String, Option<String>, String, bool)>::new();
+    let mut call_rel_seq = 0usize;
 
     for file in &analyzed_files {
         let Some(source_id) = path_to_node_id.get(&file.relative_path) else {
@@ -617,6 +638,8 @@ pub fn scan_project_with_options(
 
         // 记录当前文件 `本地符号名 -> (目标相对路径, 目标节点ID, 是否命名空间)` 以解析精确跨文件函数调用边
         let mut local_symbol_targets = HashMap::<String, (String, String, bool)>::new();
+        // 记录外部第三方包导入绑定（用于识别未解析的外部 SDK 调用）
+        let mut external_symbol_pkgs = HashMap::<String, String>::new();
 
         for imp in &file.facts.imports {
             let resolved_path = match file.language {
@@ -670,12 +693,44 @@ pub fn scan_project_with_options(
                             end_line: imp.end_line,
                             symbol_name: Some(imp.specifier.clone()),
                         });
+
+                        let key = (
+                            source_id.clone(),
+                            Some(infra_id.clone()),
+                            cat.badge_name().to_string(),
+                            false,
+                        );
+                        if call_rel_seen.insert(key) {
+                            call_rel_seq += 1;
+                            call_relations.push(CallRelation {
+                                id: format!("call_{call_rel_seq:05}"),
+                                source_node_id: source_id.clone(),
+                                target_node_id: Some(infra_id.clone()),
+                                callee_name: cat.badge_name().to_string(),
+                                receiver: Some(imp.specifier.clone()),
+                                edge_kind: EdgeKind::DataAccess,
+                                label: Some(format!("数据/中间件访问 ({})", cat.badge_name())),
+                                is_noise: false,
+                                is_unresolved: false,
+                                is_dynamic: false,
+                                location: SourceLocation {
+                                    relative_path: file.relative_path.clone(),
+                                    start_line: imp.start_line,
+                                    end_line: imp.end_line,
+                                    symbol_name: Some(imp.specifier.clone()),
+                                },
+                            });
+                        }
+                    }
+                } else {
+                    for sym in &imp.imported_symbols {
+                        external_symbol_pkgs.insert(sym.local_name.clone(), imp.specifier.clone());
                     }
                 }
             }
         }
 
-        // 跨文件函数/方法调用边（基于导入绑定 + 调用点）
+        // 跨文件函数/方法调用边（基于导入绑定 + 调用点）以及 F3.3 调用链事实
         for call in &file.facts.call_sites {
             let matched = if let Some(recv) = &call.receiver {
                 local_symbol_targets
@@ -696,17 +751,138 @@ pub fn scan_project_with_options(
                             .map(|s| s.is_empty() || s.contains(&call.callee))
                             .unwrap_or(true);
                     if allow {
-                        let entry = edge_acc
-                            .entry((source_id.clone(), target_id.clone(), EdgeKind::Call))
-                            .or_default();
-                        if entry.0.len() < 3 {
-                            entry.0.insert(call_label);
+                        if !call.is_noise {
+                            let entry = edge_acc
+                                .entry((source_id.clone(), target_id.clone(), EdgeKind::Call))
+                                .or_default();
+                            if entry.0.len() < 3 {
+                                entry.0.insert(call_label.clone());
+                            }
+                            entry.1.push(SourceLocation {
+                                relative_path: file.relative_path.clone(),
+                                start_line: call.start_line,
+                                end_line: call.end_line,
+                                symbol_name: Some(call.callee.clone()),
+                            });
                         }
-                        entry.1.push(SourceLocation {
+
+                        let key = (
+                            source_id.clone(),
+                            Some(target_id.clone()),
+                            call_label.clone(),
+                            call.is_noise,
+                        );
+                        if call_rel_seen.insert(key) {
+                            call_rel_seq += 1;
+                            call_relations.push(CallRelation {
+                                id: format!("call_{call_rel_seq:05}"),
+                                source_node_id: source_id.clone(),
+                                target_node_id: Some(target_id.clone()),
+                                callee_name: call.callee.clone(),
+                                receiver: call.receiver.clone(),
+                                edge_kind: EdgeKind::Call,
+                                label: Some(call_label),
+                                is_noise: call.is_noise,
+                                is_unresolved: false,
+                                is_dynamic: call.is_dynamic,
+                                location: SourceLocation {
+                                    relative_path: file.relative_path.clone(),
+                                    start_line: call.start_line,
+                                    end_line: call.end_line,
+                                    symbol_name: Some(call.callee.clone()),
+                                },
+                            });
+                        }
+                    }
+                }
+            } else if call.is_noise {
+                // 记录噪声调用（默认过滤，关闭噪声开关时可在调用流程图查看）
+                let display_callee = match &call.receiver {
+                    Some(r) => format!("{r}.{}", call.callee),
+                    None => call.callee.clone(),
+                };
+                let key = (source_id.clone(), None, display_callee.clone(), true);
+                if call_rel_seen.insert(key) {
+                    call_rel_seq += 1;
+                    call_relations.push(CallRelation {
+                        id: format!("call_{call_rel_seq:05}"),
+                        source_node_id: source_id.clone(),
+                        target_node_id: None,
+                        callee_name: display_callee.clone(),
+                        receiver: call.receiver.clone(),
+                        edge_kind: EdgeKind::Call,
+                        label: Some(display_callee),
+                        is_noise: true,
+                        is_unresolved: true,
+                        is_dynamic: false,
+                        location: SourceLocation {
                             relative_path: file.relative_path.clone(),
                             start_line: call.start_line,
                             end_line: call.end_line,
                             symbol_name: Some(call.callee.clone()),
+                        },
+                    });
+                }
+            } else if call.is_dynamic {
+                // 动态反射 / 回调调用 -> 诚实边界虚线节点
+                let display_callee = match &call.receiver {
+                    Some(r) => format!("{r}.{}", call.callee),
+                    None => call.callee.clone(),
+                };
+                let key = (source_id.clone(), None, display_callee.clone(), false);
+                if call_rel_seen.insert(key) {
+                    call_rel_seq += 1;
+                    call_relations.push(CallRelation {
+                        id: format!("call_{call_rel_seq:05}"),
+                        source_node_id: source_id.clone(),
+                        target_node_id: None,
+                        callee_name: display_callee.clone(),
+                        receiver: call.receiver.clone(),
+                        edge_kind: EdgeKind::Call,
+                        label: Some(format!("动态/回调调用: {display_callee}")),
+                        is_noise: false,
+                        is_unresolved: true,
+                        is_dynamic: true,
+                        location: SourceLocation {
+                            relative_path: file.relative_path.clone(),
+                            start_line: call.start_line,
+                            end_line: call.end_line,
+                            symbol_name: Some(call.callee.clone()),
+                        },
+                    });
+                }
+            } else {
+                // 检查是否为第三方外部 SDK 调用（未解析到本地文件）
+                let ext_pkg = call
+                    .receiver
+                    .as_ref()
+                    .and_then(|r| external_symbol_pkgs.get(r))
+                    .or_else(|| external_symbol_pkgs.get(&call.callee));
+                if let Some(pkg) = ext_pkg {
+                    let display_callee = match &call.receiver {
+                        Some(r) => format!("{r}.{}", call.callee),
+                        None => call.callee.clone(),
+                    };
+                    let key = (source_id.clone(), None, display_callee.clone(), false);
+                    if call_rel_seen.insert(key) {
+                        call_rel_seq += 1;
+                        call_relations.push(CallRelation {
+                            id: format!("call_{call_rel_seq:05}"),
+                            source_node_id: source_id.clone(),
+                            target_node_id: None,
+                            callee_name: format!("{display_callee} ({pkg})"),
+                            receiver: call.receiver.clone(),
+                            edge_kind: EdgeKind::Call,
+                            label: Some(format!("外部依赖: {display_callee}")),
+                            is_noise: false,
+                            is_unresolved: true,
+                            is_dynamic: false,
+                            location: SourceLocation {
+                                relative_path: file.relative_path.clone(),
+                                start_line: call.start_line,
+                                end_line: call.end_line,
+                                symbol_name: Some(call.callee.clone()),
+                            },
                         });
                     }
                 }
@@ -720,8 +896,9 @@ pub fn scan_project_with_options(
                     .entry((source_id.clone(), ext_id.clone(), EdgeKind::HttpRequest))
                     .or_default();
                 for hc in &file.facts.http_calls {
+                    let lbl = format!("{} {}", hc.method, hc.url_or_path);
                     if entry.0.len() < 2 {
-                        entry.0.insert(format!("{} {}", hc.method, hc.url_or_path));
+                        entry.0.insert(lbl.clone());
                     }
                     entry.1.push(SourceLocation {
                         relative_path: file.relative_path.clone(),
@@ -729,6 +906,28 @@ pub fn scan_project_with_options(
                         end_line: hc.end_line,
                         symbol_name: Some(hc.url_or_path.clone()),
                     });
+                    let key = (source_id.clone(), Some(ext_id.clone()), lbl.clone(), false);
+                    if call_rel_seen.insert(key) {
+                        call_rel_seq += 1;
+                        call_relations.push(CallRelation {
+                            id: format!("call_{call_rel_seq:05}"),
+                            source_node_id: source_id.clone(),
+                            target_node_id: Some(ext_id.clone()),
+                            callee_name: lbl.clone(),
+                            receiver: Some("HTTP".to_string()),
+                            edge_kind: EdgeKind::HttpRequest,
+                            label: Some(lbl),
+                            is_noise: false,
+                            is_unresolved: false,
+                            is_dynamic: false,
+                            location: SourceLocation {
+                                relative_path: file.relative_path.clone(),
+                                start_line: hc.start_line,
+                                end_line: hc.end_line,
+                                symbol_name: Some(hc.url_or_path.clone()),
+                            },
+                        });
+                    }
                 }
             }
         }
@@ -853,6 +1052,7 @@ pub fn scan_project_with_options(
         compact_graph: Some(compact_graph),
         entry_points,
         state_machines,
+        call_relations,
         warnings,
     })
 }
@@ -1121,6 +1321,8 @@ fn detect_frontend_page_entry(
         method: Some("PAGE".to_string()),
         route_or_target: Some(route_guess),
         node_id: node_id.to_string(),
+        module_group: Some(derive_entry_module_group(&file.relative_path)),
+        doc_summary: file.facts.doc_summary.clone(),
         location: SourceLocation {
             relative_path: file.relative_path.clone(),
             start_line: 1,
@@ -1128,6 +1330,19 @@ fn detect_frontend_page_entry(
             symbol_name: Some(label),
         },
     })
+}
+
+fn derive_entry_module_group(rel_path: &str) -> String {
+    let parts: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() <= 1 {
+        return "root".to_string();
+    }
+    let dirs = &parts[..parts.len() - 1];
+    if dirs.len() >= 2 && matches!(dirs[0], "src" | "app" | "apps" | "packages" | "services" | "backend") {
+        dirs[..dirs.len().min(3)].join("/")
+    } else {
+        dirs[..dirs.len().min(2)].join("/")
+    }
 }
 
 fn derive_frontend_route(rel_path: &str) -> String {
@@ -1175,6 +1390,7 @@ fn extract_degraded_skeleton_signals(
                     ("@DeleteMapping", "DELETE"),
                     ("@PatchMapping", "PATCH"),
                     ("@RequestMapping", "ROUTE"),
+                    ("@Scheduled", "CRON"),
                 ] {
                     if trimmed.starts_with(anno) {
                         let path = extract_quoted(trimmed).unwrap_or_else(|| "/".to_string());

@@ -1,6 +1,7 @@
 import ELK from "elkjs/lib/elk.bundled.js";
 import type { ElkExtendedEdge, ElkNode } from "elkjs/lib/elk-api";
 import { isExternalMiddlewareNode, type LayerKind } from "../types/graphIr";
+import { computeCollapsedDescendants } from "../utils/annotationsStore";
 import type {
   GraphLayoutResult,
   LayoutRequest,
@@ -32,14 +33,22 @@ export async function computeLayeredLayout(
 ): Promise<GraphLayoutResult> {
   const showMiddleware = req.showMiddleware ?? true;
 
+  const hiddenByUserCount = req.nodes.filter((n) => Boolean(n.hidden)).length;
+  const { hiddenByCollapse, collapsedChildCounts } = computeCollapsedDescendants(
+    req.nodes as unknown as Parameters<typeof computeCollapsedDescendants>[0],
+    req.edges as unknown as Parameters<typeof computeCollapsedDescendants>[1]
+  );
+
   const hiddenUtilityCount = req.hideUtilities
-    ? req.nodes.filter((n) => n.isUtility).length
+    ? req.nodes.filter((n) => n.isUtility && !n.hidden).length
     : 0;
   const hiddenMiddlewareCount = !showMiddleware
-    ? req.nodes.filter((n) => isExternalMiddlewareNode(n)).length
+    ? req.nodes.filter((n) => isExternalMiddlewareNode(n) && !n.hidden).length
     : 0;
 
   const visibleNodes = req.nodes.filter((n) => {
+    if (n.hidden) return false;
+    if (hiddenByCollapse.has(n.id)) return false;
     if (req.hideUtilities && n.isUtility) return false;
     if (!showMiddleware && isExternalMiddlewareNode(n)) return false;
     return true;
@@ -77,6 +86,8 @@ export async function computeLayeredLayout(
       edges: [],
       hiddenUtilityCount,
       hiddenMiddlewareCount,
+      hiddenByUserCount,
+      collapsedChildCount: hiddenByCollapse.size,
     };
   }
 
@@ -192,12 +203,17 @@ export async function computeLayeredLayout(
         const pn: PositionedNode = {
           id: local.node.id,
           label: local.node.label,
+          originalLabel: local.node.originalLabel,
+          customName: local.node.customName,
           qualifiedName: local.node.qualifiedName,
           kind: local.node.kind,
           layer: local.node.layer,
           language: local.node.language,
           fileCount: local.node.fileCount,
           lineCount: local.node.lineCount,
+          highlighted: local.node.highlighted,
+          collapsed: local.node.collapsed,
+          collapsedChildCount: collapsedChildCounts[local.node.id] ?? 0,
           x: offsetX + local.x,
           y: offsetY + local.y,
           width: NODE_WIDTH,
@@ -254,12 +270,17 @@ export async function computeLayeredLayout(
         const pn: PositionedNode = {
           id: local.node.id,
           label: local.node.label,
+          originalLabel: local.node.originalLabel,
+          customName: local.node.customName,
           qualifiedName: local.node.qualifiedName,
           kind: local.node.kind,
           layer: local.node.layer,
           language: local.node.language,
           fileCount: local.node.fileCount,
           lineCount: local.node.lineCount,
+          highlighted: local.node.highlighted,
+          collapsed: local.node.collapsed,
+          collapsedChildCount: collapsedChildCounts[local.node.id] ?? 0,
           x: offsetX + local.x,
           y: offsetY + local.y,
           width: NODE_WIDTH,
@@ -338,6 +359,8 @@ export async function computeLayeredLayout(
     edges: positionedEdges,
     hiddenUtilityCount,
     hiddenMiddlewareCount,
+    hiddenByUserCount,
+    collapsedChildCount: hiddenByCollapse.size,
   };
 }
 

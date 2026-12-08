@@ -561,6 +561,8 @@ impl InfraScanner {
             nodes.push(GraphNode {
                 id: node_id.clone(),
                 label: first.instance_name.clone(),
+                original_label: Some(first.instance_name.clone()),
+                custom_name: None,
                 qualified_name,
                 kind: category.node_kind(),
                 layer: category.layer(),
@@ -572,6 +574,9 @@ impl InfraScanner {
                 source_locations: locations,
                 tags: vec![category.badge_name().to_string(), "Infrastructure".to_string()],
                 is_utility: false,
+                hidden: false,
+                collapsed: false,
+                highlighted: false,
             });
             category_to_node_id.insert(category, node_id);
         }

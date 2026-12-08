@@ -84,6 +84,8 @@ export interface ArchitectureLayer {
 export interface GraphNode {
   id: string;
   label: string;
+  originalLabel?: string | null;
+  customName?: string | null;
   qualifiedName: string;
   kind: NodeKind;
   layer: LayerKind;
@@ -95,6 +97,9 @@ export interface GraphNode {
   sourceLocations: SourceLocation[];
   tags: string[];
   isUtility: boolean;
+  hidden?: boolean;
+  collapsed?: boolean;
+  highlighted?: boolean;
 }
 
 export interface GraphEdge {
@@ -122,7 +127,160 @@ export interface EntryPoint {
   method?: string | null;
   routeOrTarget?: string | null;
   nodeId: string;
+  moduleGroup?: string | null;
+  docSummary?: string | null;
   location: SourceLocation;
+}
+
+export interface CallRelation {
+  id: string;
+  sourceNodeId: string;
+  targetNodeId?: string | null;
+  calleeName: string;
+  receiver?: string | null;
+  edgeKind: EdgeKind;
+  label?: string | null;
+  isNoise: boolean;
+  isUnresolved: boolean;
+  isDynamic: boolean;
+  location: SourceLocation;
+}
+
+export type CallFlowNodeKind =
+  | "entry"
+  | "internal"
+  | "infrastructure"
+  | "unresolved";
+
+export interface CallFlowNode {
+  id: string;
+  sourceNodeId?: string | null;
+  entryId?: string | null;
+  entryMethod?: string | null;
+  label: string;
+  originalLabel?: string | null;
+  qualifiedName: string;
+  kind: CallFlowNodeKind;
+  layer: LayerKind;
+  depth: number;
+  isUnresolved: boolean;
+  isNoise: boolean;
+  relativePath?: string | null;
+  location?: SourceLocation | null;
+}
+
+export interface CallFlowEdge {
+  id: string;
+  source: string;
+  target: string;
+  label: string;
+  stepOrder: number;
+  depth: number;
+  kind: EdgeKind;
+  isRecursive: boolean;
+  isUnresolved: boolean;
+  isNoise: boolean;
+  location?: SourceLocation | null;
+}
+
+export interface SequenceParticipant {
+  id: string;
+  sourceNodeId?: string | null;
+  label: string;
+  originalLabel?: string | null;
+  qualifiedName: string;
+  layer: LayerKind;
+  kind: CallFlowNodeKind;
+  isUnresolved: boolean;
+}
+
+export interface SequenceMessage {
+  id: string;
+  stepOrder: number;
+  fromParticipantId: string;
+  toParticipantId: string;
+  label: string;
+  depth: number;
+  kind: EdgeKind;
+  isRecursive: boolean;
+  isUnresolved: boolean;
+  isNoise: boolean;
+  location?: SourceLocation | null;
+}
+
+export interface CallFlowGraph {
+  selectedEntryIds: string[];
+  entryTitles: string[];
+  maxDepth: number;
+  filterNoise: boolean;
+  nodes: CallFlowNode[];
+  edges: CallFlowEdge[];
+  participants: SequenceParticipant[];
+  messages: SequenceMessage[];
+  filteredNoiseCount: number;
+  truncatedCycleCount: number;
+  unresolvedCount: number;
+}
+
+export interface NodeAnnotation {
+  customName?: string | null;
+  hidden: boolean;
+  collapsed: boolean;
+  highlighted: boolean;
+}
+
+export interface NodeAnnotationPatch {
+  customName?: string | null;
+  hidden?: boolean;
+  collapsed?: boolean;
+  highlighted?: boolean;
+}
+
+export interface ProjectAnnotations {
+  projectId: string;
+  updatedAt: string;
+  nodes: Record<string, NodeAnnotation>;
+}
+
+export interface SourceLocationDetail {
+  relativePath: string;
+  absolutePath?: string | null;
+  existsOnDisk: boolean;
+  startLine: number;
+  endLine: number;
+  symbolName?: string | null;
+  codeSnippet?: string | null;
+  commentExcerpt?: string | null;
+}
+
+export interface TraceEdgeSummary {
+  edgeId: string;
+  peerNodeId: string;
+  peerLabel: string;
+  kind: EdgeKind;
+  label?: string | null;
+  weight: number;
+  isCircular: boolean;
+  sourceLocations: SourceLocation[];
+}
+
+export interface SourceTraceDetail {
+  targetId: string;
+  targetKind: "node" | "edge";
+  title: string;
+  originalTitle?: string | null;
+  qualifiedName: string;
+  summary?: string | null;
+  locations: SourceLocationDetail[];
+  incomingEdges: TraceEdgeSummary[];
+  outgoingEdges: TraceEdgeSummary[];
+}
+
+export interface ExternalOpenResult {
+  ok: boolean;
+  usedEditor: string;
+  fallbackUsed: boolean;
+  message: string;
 }
 
 export interface StateTransition {
@@ -153,6 +311,7 @@ export interface ProjectGraphIR {
   compactGraph?: CompactGraphView | null;
   entryPoints: EntryPoint[];
   stateMachines: StateMachine[];
+  callRelations?: CallRelation[];
   warnings: string[];
 }
 

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArchitectureCanvas } from "./components/ArchitectureCanvas";
-import { EntryFlowView } from "./components/EntryFlowView";
+import {
+  CallFlowView,
+  type CallFlowExportSnapshot,
+} from "./components/CallFlowView";
 import { HeaderBar, type WorkbenchTab } from "./components/HeaderBar";
 import { OverviewView } from "./components/OverviewView";
 import { ProjectDiscoveryView } from "./components/ProjectDiscoveryView";
@@ -23,6 +26,8 @@ import {
   fetchEngineInfo,
   inspectLocalProject,
   isTauriRuntime,
+  persistNodeAnnotation,
+  persistRestoreHiddenNodes,
   pickLocalDirectory,
   scanLocalProject,
 } from "./services/bridge";
@@ -32,12 +37,18 @@ import type {
   DiscoveredProject,
   DiscoveryResult,
   EngineInfo,
+  NodeAnnotationPatch,
   ProjectGraphIR,
 } from "./types/graphIr";
+import {
+  applyAnnotationsToGraphIr,
+  extractAnnotationsFromIr,
+  patchAnnotationsInMemory,
+  restoreHiddenInMemory,
+} from "./utils/annotationsStore";
 
 export default function App() {
   const isDesktop = isTauriRuntime();
-  // Tauri 桌面端默认打开工作区发现台（PRD 4.1 首页）；浏览器预览默认同样打开发现台并支持一键进演示
   const [mode, setMode] = useState<"discovery" | "workbench">("discovery");
   const [activeTab, setActiveTab] = useState<WorkbenchTab>("architecture");
   const [themeId, setThemeId] = useState<ThemeId>("executive-white");
@@ -45,6 +56,7 @@ export default function App() {
   const [viewMode, setViewMode] = useState<ArchitectureViewMode>("compact");
   const [hideUtilities, setHideUtilities] = useState(true);
   const [showMiddleware, setShowMiddleware] = useState(true);
+  const [searchQuery, setSearchQuery] = useState("");
 
   const [ir, setIr] = useState<ProjectGraphIR | null>(null);
   const [activeRealProjectPath, setActiveRealProjectPath] = useState<
@@ -69,6 +81,9 @@ export default function App() {
   const [exportBusy, setExportBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [callFlowExport, setCallFlowExport] =
+    useState<CallFlowExportSnapshot | null>(null);
 
   useEffect(() => {
     void fetchEngineInfo().then(setEngineInfo);
@@ -80,7 +95,26 @@ export default function App() {
     return selectGraphForViewMode(ir, viewMode);
   }, [ir, viewMode]);
 
-  // 每当 Graph IR / 粒度 / 排版方向 / 去噪 / 中间件开关变化时，通过 ELKjs Web Worker 异步重新排版
+  const hiddenNodes = useMemo(() => {
+    if (!activeGraph) return [];
+    return activeGraph.nodes.filter((n) => Boolean(n.hidden));
+  }, [activeGraph]);
+
+  // 搜索高亮匹配节点 ID 列表
+  const searchMatchedNodeIds = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q || !layout) return [];
+    return layout.nodes
+      .filter(
+        (n) =>
+          n.label.toLowerCase().includes(q) ||
+          (n.originalLabel ?? "").toLowerCase().includes(q) ||
+          n.qualifiedName.toLowerCase().includes(q)
+      )
+      .map((n) => n.id);
+  }, [searchQuery, layout]);
+
+  // 每当 Graph IR / 粒度 / 排版方向 / 去噪 / 中间件 / 节点微调变化时，通过 ELKjs Web Worker 异步重新排版
   useEffect(() => {
     if (!ir) return;
     let cancelled = false;
@@ -110,15 +144,26 @@ export default function App() {
     };
   }, [ir, direction, hideUtilities, viewMode, showMiddleware]);
 
-  // 统一纯矢量 SVG 渲染输出（同时驱动画布与多格式导出，确保 100% 一致）
+  // 统一纯矢量 SVG 渲染输出（同时驱动画布与多格式导出，确保改名/隐藏/高亮 100% 同步）
   const previewSvgMarkup = useMemo(() => {
     if (!layout || !ir) return "";
     return renderGraphToSvg(layout, ir, {
       themeId,
       selectedNodeId,
+      selectedEdgeId,
+      searchMatchedNodeIds:
+        searchQuery.trim().length > 0 ? searchMatchedNodeIds : null,
       includeHeader: true,
     });
-  }, [layout, ir, themeId, selectedNodeId]);
+  }, [
+    layout,
+    ir,
+    themeId,
+    selectedNodeId,
+    selectedEdgeId,
+    searchQuery,
+    searchMatchedNodeIds,
+  ]);
 
   const selectedNode = useMemo(() => {
     if (!selectedNodeId || !ir) return null;
@@ -128,6 +173,78 @@ export default function App() {
       null
     );
   }, [activeGraph, ir, selectedNodeId]);
+
+  const selectedEdge = useMemo(() => {
+    if (!selectedEdgeId || !ir) return null;
+    return (
+      activeGraph?.edges.find((e) => e.id === selectedEdgeId) ??
+      ir.edges.find((e) => e.id === selectedEdgeId) ??
+      null
+    );
+  }, [activeGraph, ir, selectedEdgeId]);
+
+  // F4.3：节点微调乐观更新 + 应用本地数据目录持久化
+  const handleUpdateNodeAnnotation = useCallback(
+    (nodeId: string, patch: NodeAnnotationPatch) => {
+      if (!ir) return;
+      const projectId = ir.projectId;
+
+      setIr((prev) => {
+        if (!prev) return prev;
+        const currentAnns = extractAnnotationsFromIr(prev);
+        const nextAnns = patchAnnotationsInMemory(currentAnns, nodeId, patch);
+        return applyAnnotationsToGraphIr(prev, nextAnns);
+      });
+
+      if (patch.hidden) {
+        setSelectedNodeId((curr) => (curr === nodeId ? null : curr));
+      }
+
+      void persistNodeAnnotation(projectId, nodeId, patch)
+        .then((savedAnns) => {
+          setIr((prev) =>
+            prev && prev.projectId === projectId
+              ? applyAnnotationsToGraphIr(prev, savedAnns)
+              : prev
+          );
+        })
+        .catch((err) => {
+          setErrorMessage(
+            `保存微调状态失败：${err instanceof Error ? err.message : String(err)}`
+          );
+        });
+    },
+    [ir]
+  );
+
+  const handleRestoreHiddenNodes = useCallback(
+    (nodeIds?: string[]) => {
+      if (!ir) return;
+      const projectId = ir.projectId;
+
+      setIr((prev) => {
+        if (!prev) return prev;
+        const currentAnns = extractAnnotationsFromIr(prev);
+        const nextAnns = restoreHiddenInMemory(currentAnns, nodeIds);
+        return applyAnnotationsToGraphIr(prev, nextAnns);
+      });
+
+      void persistRestoreHiddenNodes(projectId, nodeIds)
+        .then((savedAnns) => {
+          setIr((prev) =>
+            prev && prev.projectId === projectId
+              ? applyAnnotationsToGraphIr(prev, savedAnns)
+              : prev
+          );
+        })
+        .catch((err) => {
+          setErrorMessage(
+            `恢复隐藏节点失败：${err instanceof Error ? err.message : String(err)}`
+          );
+        });
+    },
+    [ir]
+  );
 
   const handleInspectSinglePath = useCallback(async (targetPath: string) => {
     setErrorMessage(null);
@@ -148,6 +265,8 @@ export default function App() {
       setActiveRealProjectPath(targetPath);
       setViewMode("compact");
       setSelectedNodeId(null);
+      setSelectedEdgeId(null);
+      setSearchQuery("");
       setActiveTab("architecture");
       setMode("workbench");
     } catch (err) {
@@ -214,6 +333,8 @@ export default function App() {
     setActiveRealProjectPath(null);
     setViewMode("compact");
     setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setSearchQuery("");
     setActiveTab("architecture");
     setMode("workbench");
   };
@@ -223,35 +344,53 @@ export default function App() {
     await handleAnalyzeProject(activeRealProjectPath);
   };
 
-  const buildExportSvg = () => {
-    if (!layout || !ir) return "";
-    return renderGraphToSvg(layout, ir, {
+  const buildCurrentExportPayload = () => {
+    if (!ir) return null;
+    if (activeTab === "flows" && callFlowExport) {
+      return {
+        svg: callFlowExport.svg,
+        width: callFlowExport.width,
+        height: callFlowExport.height,
+        slug: `call-${callFlowExport.mode}`,
+        reportTitle: `${ir.projectName} — 调用${callFlowExport.mode === "sequence" ? "时序图" : "流程图"}汇报`,
+      };
+    }
+    if (!layout) return null;
+    const svg = renderGraphToSvg(layout, ir, {
       themeId,
       selectedNodeId: null,
+      selectedEdgeId: null,
       includeHeader: true,
     });
+    return {
+      svg,
+      width: layout.width,
+      height: layout.height,
+      slug: viewMode,
+      reportTitle: `${ir.projectName} — 架构分析汇报`,
+    };
   };
 
   const handleExportSvg = () => {
-    if (!ir) return;
-    const svg = buildExportSvg();
+    const payload = buildCurrentExportPayload();
+    if (!ir || !payload) return;
     triggerFileDownload(
-      svg,
-      `${ir.projectName}-${viewMode}-${themeId}.svg`,
+      payload.svg,
+      `${ir.projectName}-${payload.slug}-${themeId}.svg`,
       "image/svg+xml;charset=utf-8"
     );
   };
 
   const handleExportPng = async () => {
-    if (!ir || !layout) return;
+    const payload = buildCurrentExportPayload();
+    if (!ir || !payload) return;
     setExportBusy(true);
     try {
-      const svg = buildExportSvg();
       await exportSvgToPng2x(
-        svg,
-        layout.width,
-        layout.height,
-        `${ir.projectName}-${viewMode}-${themeId}@2x.png`,
+        payload.svg,
+        payload.width,
+        payload.height,
+        `${ir.projectName}-${payload.slug}-${themeId}@2x.png`,
         GRAPH_THEMES[themeId].canvasBg
       );
     } finally {
@@ -260,15 +399,16 @@ export default function App() {
   };
 
   const handleExportHtml = () => {
-    if (!ir) return;
-    const svg = buildExportSvg();
-    const html = buildOfflineHtmlReport(svg, ir, {
+    const payload = buildCurrentExportPayload();
+    if (!ir || !payload) return;
+    const html = buildOfflineHtmlReport(payload.svg, ir, {
       themeId,
       anonymizeLocalPath: true,
+      reportTitle: payload.reportTitle,
     });
     triggerFileDownload(
       html,
-      `${ir.projectName}-report-${themeId}.html`,
+      `${ir.projectName}-${payload.slug}-report-${themeId}.html`,
       "text/html;charset=utf-8"
     );
   };
@@ -349,33 +489,52 @@ export default function App() {
               degradedNotices={ir.summary.degradedLanguages ?? []}
               hideUtilities={hideUtilities}
               showMiddleware={showMiddleware}
+              searchQuery={searchQuery}
+              searchMatchedNodeIds={searchMatchedNodeIds}
+              hiddenNodes={hiddenNodes}
+              onChangeSearchQuery={setSearchQuery}
               onChangeDirection={setDirection}
               onChangeViewMode={(next) => {
                 setViewMode(next);
                 setSelectedNodeId(null);
+                setSelectedEdgeId(null);
               }}
               onToggleUtilities={() => setHideUtilities((v) => !v)}
               onToggleMiddleware={() => setShowMiddleware((v) => !v)}
               onSelectNode={setSelectedNodeId}
+              onSelectEdge={setSelectedEdgeId}
+              onUpdateNodeAnnotation={handleUpdateNodeAnnotation}
+              onRestoreHiddenNodes={handleRestoreHiddenNodes}
             />
           )}
 
           {activeTab === "flows" && (
-            <EntryFlowView
+            <CallFlowView
               ir={ir}
               themeId={themeId}
+              selectedNodeId={selectedNodeId}
               onSelectNode={setSelectedNodeId}
+              onSelectEdge={setSelectedEdgeId}
+              onExportSnapshotChange={setCallFlowExport}
             />
           )}
 
           <SourceDrawer
             node={selectedNode}
+            edge={selectedEdge}
             ir={ir}
             activeNodes={activeGraph?.nodes}
             activeEdges={activeGraph?.edges}
             themeId={themeId}
-            onClose={() => setSelectedNodeId(null)}
-            onJumpNode={setSelectedNodeId}
+            onClose={() => {
+              setSelectedNodeId(null);
+              setSelectedEdgeId(null);
+            }}
+            onJumpNode={(id) => {
+              setSelectedEdgeId(null);
+              setSelectedNodeId(id);
+            }}
+            onUpdateNodeAnnotation={handleUpdateNodeAnnotation}
           />
         </div>
       )}

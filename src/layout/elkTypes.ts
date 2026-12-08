@@ -17,6 +17,8 @@ export interface LayoutRequest {
   nodes: Array<{
     id: string;
     label: string;
+    originalLabel?: string | null;
+    customName?: string | null;
     qualifiedName: string;
     kind: NodeKind;
     layer: LayerKind;
@@ -24,6 +26,9 @@ export interface LayoutRequest {
     fileCount: number;
     lineCount: number;
     isUtility: boolean;
+    hidden?: boolean;
+    collapsed?: boolean;
+    highlighted?: boolean;
   }>;
   edges: Array<{
     id: string;
@@ -57,12 +62,17 @@ export interface PositionedLane {
 export interface PositionedNode {
   id: string;
   label: string;
+  originalLabel?: string | null;
+  customName?: string | null;
   qualifiedName: string;
   kind: NodeKind;
   layer: LayerKind;
   language?: string | null;
   fileCount: number;
   lineCount: number;
+  highlighted?: boolean;
+  collapsed?: boolean;
+  collapsedChildCount?: number;
   x: number;
   y: number;
   width: number;
@@ -91,6 +101,8 @@ export interface GraphLayoutResult {
   edges: PositionedEdge[];
   hiddenUtilityCount: number;
   hiddenMiddlewareCount?: number;
+  hiddenByUserCount?: number;
+  collapsedChildCount?: number;
 }
 
 export interface LayoutWorkerResponse {

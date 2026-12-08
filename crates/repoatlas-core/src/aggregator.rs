@@ -154,9 +154,12 @@ pub fn build_compact_graph_view(
 
         let summary = build_group_summary(dir_key, members);
 
+        let group_label = format_group_label(dir_key);
         compact_nodes.push(GraphNode {
             id: new_id,
-            label: format_group_label(dir_key),
+            label: group_label.clone(),
+            original_label: Some(group_label),
+            custom_name: None,
             qualified_name: qualified,
             kind,
             layer,
@@ -168,6 +171,9 @@ pub fn build_compact_graph_view(
             source_locations,
             tags,
             is_utility: all_utility,
+            hidden: false,
+            collapsed: false,
+            highlighted: false,
         });
     }
 
