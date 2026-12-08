@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://repoatlas.dev/schemas/framework-rule.v1.schema.json",
+  "title": "RepoAtlas Framework & Layer Rule Pack",
+  "description": "Declarative rule pack for framework detection, entry point matching, and architecture layer classification.",
+  "type": "object",
+  "required": ["schemaVersion", "id", "language", "frameworks", "layerHints"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "name": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string",
+      "enum": ["typescript", "javascript", "python", "java", "go", "csharp", "rust", "generic"]
+    },
+    "frameworks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "displayName", "category", "detect"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "displayName": { "type": "string" },
+          "category": {
+            "type": "string",
+            "enum": ["ui", "web-backend", "orm", "database", "cache", "queue", "build-tool", "testing"]
+          },
+          "defaultLayer": {
+            "type": "string",
+            "enum": ["presentation", "interface", "business", "infrastructure"]
+          },
+          "detect": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "manifestFiles": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "dependencies": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "importPrefixes": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "fileGlobs": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          },
+          "entryPointPatterns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["kind", "matchType", "patterns"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": ["httpApi", "frontendPage", "cliCommand", "cronJob", "main"]
+                },
+                "matchType": {
+                  "type": "string",
+                  "enum": ["decorator", "callExpression", "filePath", "exportName"]
+                },
+                "patterns": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "layerHints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "presentation": { "type": "array", "items": { "type": "string" } },
+        "interface": { "type": "array", "items": { "type": "string" } },
+        "business": { "type": "array", "items": { "type": "string" } },
+        "infrastructure": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "utilityPathKeywords": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

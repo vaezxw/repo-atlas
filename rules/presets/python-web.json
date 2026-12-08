@@ -1,0 +1,62 @@
+{
+  "schemaVersion": "1.0",
+  "id": "python-web-core",
+  "name": "Python Web & Backend Ecosystem",
+  "language": "python",
+  "frameworks": [
+    {
+      "id": "fastapi",
+      "displayName": "FastAPI",
+      "category": "web-backend",
+      "defaultLayer": "interface",
+      "detect": {
+        "manifestFiles": ["pyproject.toml", "requirements.txt"],
+        "dependencies": ["fastapi"],
+        "importPrefixes": ["fastapi"]
+      },
+      "entryPointPatterns": [
+        {
+          "kind": "httpApi",
+          "matchType": "decorator",
+          "patterns": ["@app.get", "@app.post", "@app.put", "@app.delete", "@router.get", "@router.post"]
+        }
+      ]
+    },
+    {
+      "id": "flask",
+      "displayName": "Flask",
+      "category": "web-backend",
+      "defaultLayer": "interface",
+      "detect": {
+        "manifestFiles": ["pyproject.toml", "requirements.txt"],
+        "dependencies": ["flask"],
+        "importPrefixes": ["flask"]
+      },
+      "entryPointPatterns": [
+        {
+          "kind": "httpApi",
+          "matchType": "decorator",
+          "patterns": ["@app.route", "@bp.route"]
+        }
+      ]
+    },
+    {
+      "id": "sqlalchemy",
+      "displayName": "SQLAlchemy",
+      "category": "orm",
+      "defaultLayer": "infrastructure",
+      "detect": {
+        "manifestFiles": ["pyproject.toml", "requirements.txt"],
+        "dependencies": ["sqlalchemy"],
+        "importPrefixes": ["sqlalchemy"]
+      }
+    }
+  ],
+  "layerHints": {
+    "presentation": ["templates", "static", "frontend", "cli", "commands"],
+    "interface": ["api", "routers", "routes", "views", "controllers", "endpoints", "schemas"],
+    "business": ["services", "domain", "core", "engine", "tasks", "workers", "pipelines"],
+    "infrastructure": ["db", "database", "models", "repositories", "dao", "infra", "cache", "brokers"]
+  },
+  "utilityPathKeywords": ["utils", "common", "helpers", "constants", "typing", "tests"]
+}
