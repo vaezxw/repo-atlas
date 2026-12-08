@@ -1,0 +1,142 @@
+{
+  "schemaVersion": "1.0",
+  "id": "infra-middleware-core",
+  "name": "Infrastructure & Middleware Ecosystem",
+  "language": "generic",
+  "frameworks": [
+    {
+      "id": "postgresql",
+      "displayName": "PostgreSQL",
+      "category": "database",
+      "defaultLayer": "infrastructure",
+      "detect": {
+        "manifestFiles": ["docker-compose.yml", "docker-compose.yaml", "compose.yml"],
+        "dependencies": ["pg", "postgres", "postgresql", "psycopg2", "psycopg", "@prisma/client"],
+        "importPrefixes": ["pg", "psycopg2", "psycopg"],
+        "fileGlobs": ["**/postgres*/**", "**/*postgres*"]
+      }
+    },
+    {
+      "id": "mysql",
+      "displayName": "MySQL",
+      "category": "database",
+      "defaultLayer": "infrastructure",
+      "detect": {
+        "manifestFiles": ["docker-compose.yml", "docker-compose.yaml"],
+        "dependencies": ["mysql", "mysql2", "pymysql", "mysqlclient"],
+        "importPrefixes": ["mysql", "mysql2", "pymysql"],
+        "fileGlobs": ["**/mysql*/**", "**/*mysql*"]
+      }
+    },
+    {
+      "id": "mongodb",
+      "displayName": "MongoDB",
+      "category": "database",
+      "defaultLayer": "infrastructure",
+      "detect": {
+        "manifestFiles": ["docker-compose.yml", "docker-compose.yaml"],
+        "dependencies": ["mongodb", "mongoose", "pymongo", "motor"],
+        "importPrefixes": ["mongodb", "mongoose", "pymongo", "motor"],
+        "fileGlobs": ["**/mongo*/**", "**/*mongo*"]
+      }
+    },
+    {
+      "id": "redis",
+      "displayName": "Redis",
+      "category": "cache",
+      "defaultLayer": "infrastructure",
+      "detect": {
+        "manifestFiles": ["docker-compose.yml", "docker-compose.yaml"],
+        "dependencies": ["redis", "ioredis", "aioredis"],
+        "importPrefixes": ["redis", "ioredis"],
+        "fileGlobs": ["**/redis*/**", "**/*redis*"]
+      }
+    },
+    {
+      "id": "mqtt",
+      "displayName": "MQTT",
+      "category": "queue",
+      "defaultLayer": "infrastructure",
+      "detect": {
+        "manifestFiles": ["docker-compose.yml", "docker-compose.yaml", "mosquitto.conf"],
+        "dependencies": ["mqtt", "paho-mqtt", "aedes"],
+        "importPrefixes": ["mqtt", "paho"],
+        "fileGlobs": ["**/*mqtt*", "**/mosquitto*"]
+      }
+    },
+    {
+      "id": "rabbitmq",
+      "displayName": "RabbitMQ",
+      "category": "queue",
+      "defaultLayer": "infrastructure",
+      "detect": {
+        "manifestFiles": ["docker-compose.yml", "docker-compose.yaml"],
+        "dependencies": ["amqplib", "amqp", "pika", "aio-pika"],
+        "importPrefixes": ["amqplib", "amqp", "pika"],
+        "fileGlobs": ["**/rabbitmq*/**", "**/*rabbit*"]
+      }
+    },
+    {
+      "id": "kafka",
+      "displayName": "Kafka",
+      "category": "queue",
+      "defaultLayer": "infrastructure",
+      "detect": {
+        "manifestFiles": ["docker-compose.yml", "docker-compose.yaml"],
+        "dependencies": ["kafkajs", "kafka-python", "aiokafka", "confluent-kafka"],
+        "importPrefixes": ["kafkajs", "kafka", "aiokafka"],
+        "fileGlobs": ["**/kafka*/**", "**/*kafka*"]
+      }
+    },
+    {
+      "id": "docker",
+      "displayName": "Docker",
+      "category": "build-tool",
+      "defaultLayer": "infrastructure",
+      "detect": {
+        "manifestFiles": [
+          "Dockerfile",
+          "docker-compose.yml",
+          "docker-compose.yaml",
+          "compose.yml",
+          "compose.yaml"
+        ],
+        "fileGlobs": ["**/Dockerfile*", "**/docker-compose*.yml", "**/docker-compose*.yaml"]
+      }
+    },
+    {
+      "id": "nginx",
+      "displayName": "Nginx",
+      "category": "web-backend",
+      "defaultLayer": "infrastructure",
+      "detect": {
+        "manifestFiles": ["nginx.conf", "default.conf"],
+        "fileGlobs": ["**/nginx*.conf", "**/nginx/**/*.conf", "**/conf.d/**/*.conf"]
+      }
+    }
+  ],
+  "layerHints": {
+    "presentation": [],
+    "interface": ["gateway", "proxy", "ingress"],
+    "business": [],
+    "infrastructure": [
+      "db",
+      "database",
+      "cache",
+      "queue",
+      "broker",
+      "infra",
+      "docker",
+      "compose",
+      "nginx",
+      "redis",
+      "mongo",
+      "postgres",
+      "mysql",
+      "kafka",
+      "rabbitmq",
+      "mqtt"
+    ]
+  },
+  "utilityPathKeywords": ["scripts", "ops", "deploy", "ci"]
+}

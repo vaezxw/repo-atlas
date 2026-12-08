@@ -10,9 +10,22 @@ rules/
 ├── schema/
 │   └── framework-rule.schema.json     # 规则文件 JSON Schema（版本 v1）
 └── presets/
-    ├── typescript-web.json            # TypeScript / JavaScript Web 生态规则示例
-    └── python-web.json                # Python Web / 后端生态规则示例
+    ├── typescript-web.json            # TS/JS：React / Vue / Next.js / NestJS / Express / Fastify / Koa
+    ├── python-web.json                # Python：FastAPI / Flask / Django
+    └── infra-middleware.json          # 中间件：PostgreSQL / MySQL / MongoDB / Redis / MQTT / RabbitMQ / Kafka / Docker / Nginx
 ```
+
+## 预设覆盖（PRD 六.4）
+
+| 预设包 | 语言 | 已声明框架 / 中间件 |
+| --- | --- | --- |
+| `typescript-web.json` | `typescript` | React, Vue, Next.js, NestJS, Express, Fastify, Koa (+ Prisma ORM) |
+| `python-web.json` | `python` | FastAPI, Flask, Django (+ SQLAlchemy ORM) |
+| `infra-middleware.json` | `generic` | PostgreSQL, MySQL, MongoDB, Redis, MQTT, RabbitMQ, Kafka, Docker, Nginx |
+
+所有预设必须通过 `framework-rule.schema.json` 校验：`schemaVersion` 固定为 `"1.0"`，`category` 仅允许 schema 枚举值（Docker 归入 `build-tool`，Nginx 归入 `web-backend`，消息中间件归入 `queue`）。
+
+前端校验单测见 `rules/presetsValidation.test.ts`（Vitest；不纳入 `tsc` 的 `src` 范围）。
 
 ## 核心设计原则
 
