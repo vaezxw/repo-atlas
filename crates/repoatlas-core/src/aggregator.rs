@@ -66,11 +66,24 @@ pub fn build_compact_graph_view(
         .filter(|n| n.kind.is_external_middleware())
         .collect();
 
-    // 项目本来就已经很精简，不需要过度折叠导致只剩 1~2 个大盒子
+    // 项目本来就已经很精简，不需要过度折叠导致只剩 1~2 个大盒子（仍确保过滤悬空边、自环边及重复边 ID）
     if code_nodes.len() <= 14 {
+        let valid_node_ids: HashSet<&str> =
+            detailed_nodes.iter().map(|n| n.id.as_str()).collect();
+        let mut seen_edge_ids = HashSet::<&str>::new();
+        let clean_edges: Vec<GraphEdge> = detailed_edges
+            .iter()
+            .filter(|e| {
+                e.source != e.target
+                    && valid_node_ids.contains(e.source.as_str())
+                    && valid_node_ids.contains(e.target.as_str())
+                    && seen_edge_ids.insert(e.id.as_str())
+            })
+            .cloned()
+            .collect();
         return CompactGraphView {
             nodes: detailed_nodes.to_vec(),
-            edges: detailed_edges.to_vec(),
+            edges: clean_edges,
             collapsed_to_top_level: false,
             aggregation_note: None,
         };

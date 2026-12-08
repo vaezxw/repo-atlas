@@ -25,6 +25,7 @@ interface ArchitectureCanvasProps {
   layout: GraphLayoutResult | null;
   svgMarkup: string;
   layoutLoading: boolean;
+  layoutError?: string | null;
   direction: LayoutDirection;
   viewMode: ArchitectureViewMode;
   hasCompactView: boolean;
@@ -44,6 +45,7 @@ export function ArchitectureCanvas({
   layout,
   svgMarkup,
   layoutLoading,
+  layoutError,
   direction,
   viewMode,
   hasCompactView,
@@ -81,7 +83,7 @@ export function ArchitectureCanvas({
 
   useEffect(() => {
     setDismissNotice(false);
-  }, [degradedNotices, aggregationNote]);
+  }, [degradedNotices, aggregationNote, layoutError, layout?.fallbackReason]);
 
   const fitView = useCallback(() => {
     if (!containerRef.current || !layout) return;
@@ -158,8 +160,13 @@ export function ArchitectureCanvas({
     }
   };
 
+  const fallbackNotice = layout?.fallbackReason ?? null;
   const showBanner =
-    !dismissNotice && (degradedNotices.length > 0 || Boolean(aggregationNote));
+    !dismissNotice &&
+    (degradedNotices.length > 0 ||
+      Boolean(aggregationNote) ||
+      Boolean(layoutError) ||
+      Boolean(fallbackNotice));
 
   return (
     <div
@@ -319,6 +326,12 @@ export function ArchitectureCanvas({
             ))}
             {aggregationNote && viewMode === "compact" && (
               <div className="text-amber-800">{aggregationNote}</div>
+            )}
+            {fallbackNotice && (
+              <div className="text-amber-900">{fallbackNotice}</div>
+            )}
+            {layoutError && (
+              <div className="font-medium text-red-700">{layoutError}</div>
             )}
           </div>
           <button
