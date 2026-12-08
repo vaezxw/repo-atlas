@@ -1,0 +1,21 @@
+# Node / Vite / Frontend
+node_modules/
+dist/
+dist-ssr/
+coverage/
+*.local
+*.log
+*.tsbuildinfo
+
+# Environment
+.env
+.env.*
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+/target/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
